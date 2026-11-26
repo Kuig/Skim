@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from skim.errors import ConfigurationError, ParameterError
-from skim.logger import log_warning
+from skim.logger import log_save, log_warning
 from skim.models import SelectionParams
 
 __all__ = [
@@ -105,6 +105,10 @@ class EmbeddingSettings:
         isolate_ratio: Units whose estimated tokens exceed this fraction of the
             context are sent alone, outside batches.
         cache_sidecar: Store embeddings in a file next to the input document.
+        max_reported_context: Largest context taken from the provider for a
+            model without a profile. Providers often report the whole window
+            of the architecture, and Ollama reserves memory for all of
+            ``num_ctx``, so a larger value is capped.
         models: Per-model profiles. A model name is looked up exactly, then
             without its ``:tag``, then by the longest profile name it starts
             with.
@@ -121,6 +125,7 @@ class EmbeddingSettings:
     oversize_policy: str = "split"
     isolate_ratio: float = 0.8
     cache_sidecar: bool = False
+    max_reported_context: int = 8192
     models: dict[str, ModelProfile] = field(default_factory=_default_model_profiles)
 
     def profile(self, model: str | None = None) -> tuple[ModelProfile, bool]:
@@ -271,6 +276,27 @@ class SkimSettings:
         """Return the settings as nested JSON-compatible dicts."""
         return asdict(self)
 
+    def save(self, path: str | Path) -> None:
+        """Validate the settings and write them as a complete JSON file.
+
+        Every key is written, in the layout of ``config.json.example``; keys of
+        the previous file that Skim does not know are not kept.
+
+        Args:
+            path: Path of the file to write.
+
+        Raises:
+            ConfigurationError: A value is invalid; nothing is written.
+            OSError: The file cannot be written.
+        """
+        self.validate()
+        target = Path(path)
+        content = json.dumps(self.to_dict(), indent=4, ensure_ascii=False) + "\n"
+        temporary = target.with_name(target.name + ".tmp")
+        temporary.write_text(content, encoding="utf-8")
+        temporary.replace(target)
+        log_save(f"Settings saved to {target}")
+
     def validate(self) -> None:
         """Check every value.
 
@@ -284,6 +310,7 @@ class SkimSettings:
         if not emb.provider or not emb.model:
             raise ConfigurationError("embedding.provider and embedding.model must not be empty.")
         _check_positive("embedding.batch_size", emb.batch_size)
+        _check_positive("embedding.max_reported_context", emb.max_reported_context)
         if not 0 < emb.isolate_ratio <= 1:
             raise ConfigurationError(f"embedding.isolate_ratio must be in (0, 1], got {emb.isolate_ratio}.")
         for name, profile in emb.models.items():

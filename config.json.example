@@ -11,6 +11,7 @@
         "oversize_policy": "split",
         "isolate_ratio": 0.8,
         "cache_sidecar": false,
+        "max_reported_context": 8192,
         "models": {
             "bge-m3": {
                 "document_prefix": "",

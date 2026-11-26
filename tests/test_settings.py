@@ -48,6 +48,24 @@ class SettingsLoadTest(unittest.TestCase):
         example = SkimSettings.load(PROJECT_ROOT / "config.json.example")
         self.assertEqual(example, SkimSettings())
 
+    def test_save_round_trip(self) -> None:
+        settings = SkimSettings.load(_write(self.dir, {"embedding": {"model": "embeddinggemma-2:270m"},
+                                                       "selection": {"tau": 0.3, "budget": {"ratio": 0.4}}}))
+        path = self.dir / "saved.json"
+        settings.save(path)
+        self.assertEqual(SkimSettings.load(path), settings)
+        self.assertFalse(path.with_name("saved.json.tmp").exists())
+        example = json.loads((PROJECT_ROOT / "config.json.example").read_text("utf-8"))
+        self.assertEqual(SkimSettings().to_dict(), example)
+
+    def test_save_refuses_invalid_settings(self) -> None:
+        path = _write(self.dir, {"implementation": "python"})
+        settings = SkimSettings.load(path)
+        settings.embedding.device = "tpu"
+        with self.assertRaises(ConfigurationError):
+            settings.save(path)
+        self.assertEqual(json.loads(path.read_text("utf-8")), {"implementation": "python"})
+
     def test_missing_keys_fall_back_to_defaults(self) -> None:
         path = _write(self.dir, {"embedding": {"model": "embeddinggemma-2:270m"}})
         settings = SkimSettings.load(path)
@@ -93,6 +111,7 @@ class SettingsLoadTest(unittest.TestCase):
             {"embedding": {"device": "tpu"}},
             {"embedding": {"oversize_policy": "truncate"}},
             {"embedding": {"batch_size": 0}},
+            {"embedding": {"max_reported_context": 0}},
             {"embedding": {"isolate_ratio": 1.5}},
             {"embedding": {"model": ""}},
             {"embedding": {"models": {"x": {"context_tokens": -1}}}},

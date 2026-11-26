@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import sys
+from pathlib import Path
 
 import streamlit as st
 
@@ -22,7 +23,7 @@ from skim.gui.file_dialog import pick_document
 from skim.gui.parameter_help import HELP, TAU_OFF_NOTE, policy_help
 from skim.gui.view_model import HEAT_COLORS, HEATMAP_MODES, build_segments, unit_details
 from skim.models import ATOMIC_KINDS, ATOMIC_POLICIES, BudgetSpec, SelectionParams, SkimResult
-from skim.settings import SkimSettings
+from skim.settings import CONFIG_FILENAME, DEVICES, SkimSettings, apply_to_client, resolve_config_path
 from skim.store import ResultStore
 
 logger.set_backend("streamlit")
@@ -69,10 +70,98 @@ def _browse() -> None:
         st.session_state["source_path"] = chosen
 
 
+def _config_target(config: str | None) -> Path:
+    """The settings file the GUI reads, which "Save settings" overwrites."""
+    return resolve_config_path(config) or Path.cwd() / CONFIG_FILENAME
+
+
+@st.cache_data(show_spinner=False)
+def _available_models(provider: str) -> tuple[dict[str, int | None], str]:
+    """Models of a provider that may embed, and the error if they could not be listed.
+
+    A model whose embedding capability is unknown is kept; only the models the
+    provider reports as unable to embed are left out.
+
+    Returns:
+        ({model id: reported context or None}, "") on success, ({}, error
+        message) on failure; ids are sorted.
+    """
+    from unified_ai_client import list_models
+
+    try:
+        models = list_models(provider)
+    except Exception as exc:
+        return {}, str(exc) or type(exc).__name__
+    return {m.id: m.context_length for m in sorted(models, key=lambda m: m.id) if m.embeddings is not False}, ""
+
+
+def _model_picker(settings: SkimSettings) -> tuple[str, int | None]:
+    """Render the embedding model menu; return the chosen model and its reported context.
+
+    Falls back to a text input when the provider cannot list its models, and
+    keeps a configured model that is not installed selectable, with a note.
+    """
+    provider = settings.embedding.provider
+    st.session_state.setdefault("embedding_model", settings.embedding.model)
+    apply_to_client(settings.embedding)
+    models, error = _available_models(provider)
+    current = st.session_state["embedding_model"]
+    row = st.columns([4, 1], vertical_alignment="bottom")
+    if models:
+        options = list(models) if current in models else [current, *models]
+        row[0].selectbox("Embedding model", options, key="embedding_model", help=HELP["embedding_model"])
+    else:
+        row[0].text_input("Embedding model", key="embedding_model", help=HELP["embedding_model"])
+    row[1].button("Refresh", icon=":material/refresh:", key="refresh_models", help=HELP["refresh_models"],
+                  on_click=_available_models.clear)
+    if not models:
+        st.caption(f"The models of '{provider}' could not be listed ({error.rstrip('.') or 'none offered'}). "
+                   "Type the model name.")
+    elif current not in models:
+        st.caption(f"'{current}' is not offered by '{provider}' now.")
+    model = (st.session_state["embedding_model"] or "").strip() or settings.embedding.model
+    return model, models.get(model) or models.get(f"{model}:latest")
+
+
+def _profile_caption(settings: SkimSettings, model: str, device: str, reported: int | None) -> str:
+    profile, known = settings.embedding.profile(model)
+    if not known:
+        cap = settings.embedding.max_reported_context
+        if not reported:
+            context = f"a {profile.context_tokens}-token context"
+        elif reported > cap:
+            context = f"a {cap}-token context ('{settings.embedding.provider}' reports {reported}, capped)"
+        else:
+            context = f"the {reported}-token context reported by '{settings.embedding.provider}'"
+        return (f"Embedding on {device}. No profile for '{model}': no prefixes and {context} "
+                "(see embedding.models in the settings).")
+    prefixes = "model prefixes" if profile.document_prefix or profile.query_prefix else "no prefixes"
+    return f"Embedding on {device} · context {profile.context_tokens} tok · {prefixes}"
+
+
+def _analysis_settings(settings: SkimSettings) -> SkimSettings:
+    """The settings with the analysis options chosen in the sidebar."""
+    model = (st.session_state.get("embedding_model") or "").strip() or settings.embedding.model
+    device = st.session_state.get("device") or settings.embedding.device
+    split = bool(st.session_state.get("split_list_items", settings.segmentation.split_list_items))
+    return dataclasses.replace(
+        settings,
+        embedding=dataclasses.replace(settings.embedding, model=model, device=device),
+        segmentation=dataclasses.replace(settings.segmentation, split_list_items=split),
+    )
+
+
+def _save_settings(settings: SkimSettings, params: SelectionParams, target: Path) -> None:
+    try:
+        dataclasses.replace(_analysis_settings(settings), selection=params).save(target)
+    except (SkimError, OSError) as exc:
+        st.error(f"{type(exc).__name__}: {exc}")
+        return
+    _load_settings.clear()
+
+
 def _analyse(settings: SkimSettings) -> None:
-    segmentation = dataclasses.replace(settings.segmentation,
-                                       split_list_items=bool(st.session_state["split_list_items"]))
-    settings = dataclasses.replace(settings, segmentation=segmentation)
+    settings = _analysis_settings(settings)
     try:
         text, path = load_source(path=st.session_state["source_path"].strip())
         with st.spinner("Computing embeddings..."):
@@ -108,7 +197,7 @@ def _on_marker_click() -> None:
     st.session_state["expanded"] = expanded
 
 
-def _sidebar(settings: SkimSettings) -> SelectionParams:
+def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
     with st.sidebar:
         st.header("Document")
         row = st.columns([4, 1], vertical_alignment="bottom")
@@ -116,9 +205,12 @@ def _sidebar(settings: SkimSettings) -> SelectionParams:
         row[1].button("Browse", icon=":material/folder_open:", key="browse", help="Choose a file", on_click=_browse)
         st.checkbox("Split list items", value=settings.segmentation.split_list_items, key="split_list_items",
                     help=HELP["split_list_items"])
+        model, reported = _model_picker(settings)
+        device = st.segmented_control("Device", DEVICES, default=settings.embedding.device, key="device",
+                                      help=HELP["device"]) or settings.embedding.device
+        st.caption(_profile_caption(settings, model, device, reported))
         st.button("Analyse", type="primary", key="analyse", on_click=_analyse, args=(settings,), width="stretch",
                   help=HELP["analyse"])
-        st.caption(f"Model: {settings.embedding.model} on {settings.embedding.device}")
 
         st.header("Selection")
         defaults = settings.selection
@@ -159,18 +251,23 @@ def _sidebar(settings: SkimSettings) -> SelectionParams:
                                            index=ATOMIC_POLICIES.index(defaults.atomic_policies.get(kind, "select")),
                                            key=f"policy_{kind}", help=policy_help(kind))
                         for kind in ATOMIC_KINDS}
-    return SelectionParams(
-        theme_mode=None if theme in (None, "auto") else theme,
-        mixed_centroid=centroid or "document",
-        gamma=gamma,
-        tau=tau,
-        budget=budget,
-        cost_exponent=cost,
-        dependency_penalty=penalty,
-        lexical_weight=lexical,
-        relevance_normalization=normalization or "zscore",
-        atomic_policies=policies,
-    )
+        params = SelectionParams(
+            theme_mode=None if theme in (None, "auto") else theme,
+            mixed_centroid=centroid or "document",
+            gamma=gamma,
+            tau=tau,
+            budget=budget,
+            cost_exponent=cost,
+            dependency_penalty=penalty,
+            lexical_weight=lexical,
+            relevance_normalization=normalization or "zscore",
+            atomic_policies=policies,
+        )
+        st.divider()
+        if st.button("Save settings", icon=":material/save:", key="save_settings", width="stretch",
+                     help=HELP["save_settings"].format(path=config_target)):
+            _save_settings(settings, params, config_target)
+    return params
 
 
 def _budget_controls(default: BudgetSpec) -> BudgetSpec:
@@ -259,7 +356,7 @@ _init_state(arguments)
 settings = _load_settings(arguments.config)
 
 st.title("Skim")
-params = _sidebar(settings)
+params = _sidebar(settings, _config_target(arguments.config))
 
 analysis = st.session_state["analysis"]
 if st.session_state["analysis_error"]:

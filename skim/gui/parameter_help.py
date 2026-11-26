@@ -15,6 +15,17 @@ HELP: dict[str, str] = {
         "**Off**: every item is one unit, kept or cut whole. Applies at the next **Analyse**, since it "
         "changes the units to embed."
     ),
+    "embedding_model": (
+        "The model that turns each unit into a vector, among those the provider offers (models known "
+        "not to embed are left out). Applies at the next **Analyse**. Its profile in the settings gives "
+        "the prefixes and context size; the line below says which profile is used."
+    ),
+    "refresh_models": "Asks the provider again for its models, for example after `ollama pull`.",
+    "device": (
+        "Where Ollama runs the embedding model. **cpu** keeps it off the GPU, leaving the GPU to other "
+        "models; **gpu** lets Ollama decide, usually faster. Applies at the next **Analyse**; other "
+        "providers ignore it."
+    ),
     "analyse": (
         "Parses the document and computes the embeddings of every unit. This is the only slow step: "
         "every other control re-runs the selection instantly on the same analysis."
@@ -101,6 +112,12 @@ HELP: dict[str, str] = {
         "- **rank**: the unit's position in the order, mapped to a bell curve; ignores the size of "
         "the gaps, so a few outliers cannot dominate.\n\n"
         "It matters only with topic weighting (τ) on."
+    ),
+    "save_settings": (
+        "Writes the selection parameters, the embedding model, the device and list splitting to "
+        "`{path}`, so the GUI, the CLI and the MCP server start with them. The query is not saved. "
+        "Every other setting in the file is kept, but the whole file is rewritten in the layout of "
+        "`config.json.example`."
     ),
     # Document view
     "heatmap_on": "Colours each unit by the score chosen in the heatmap mode.",

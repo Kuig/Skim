@@ -1,6 +1,6 @@
 # Configuration reference
 
-Settings are read from `config.json`: the path given with `--config`, else `config.json` in the current directory, else at the project root. Every key is optional. Unknown keys are ignored with a warning; invalid values stop the program with a message. Dictionaries of named entries (`embedding.models`, `languages`, `selection.atomic_policies`) are merged over the built-in entries; `selection.budget` replaces the default as a whole. The CLI overrides any key with `--set dotted.key=value` (JSON values). MCP clients can change only selection parameters, per call.
+Settings are read from `config.json`: the path given with `--config`, else `config.json` in the current directory, else at the project root. Every key is optional. Unknown keys are ignored with a warning; invalid values stop the program with a message. Dictionaries of named entries (`embedding.models`, `languages`, `selection.atomic_policies`) are merged over the built-in entries; `selection.budget` replaces the default as a whole. The CLI overrides any key with `--set dotted.key=value` (JSON values). MCP clients can change only selection parameters, per call. The GUI's "Save settings" rewrites the file in use (or creates `config.json` in the current directory) with its selection parameters, embedding model, device and list splitting, keeping every other value; the query is never saved, and keys Skim does not know are dropped.
 
 ## `embedding`
 
@@ -17,6 +17,7 @@ Settings are read from `config.json`: the path given with `--config`, else `conf
 | `oversize_policy` | `"split"` | Unit longer than the model context: `split` embeds it in pieces and averages them (the text stays whole); `error` stops with the unit ids. |
 | `isolate_ratio` | `0.8` | Units estimated above this fraction of the context are sent alone. |
 | `cache_sidecar` | `false` | Keep embeddings in `<document>.skim-embeddings.json`, reused while text, model and prefixes are unchanged. |
+| `max_reported_context` | `8192` | Largest context taken from the provider for a model without a profile. Providers often report the whole window of the architecture (`embeddinggemma-2:270m` reports 262144), and Ollama reserves memory for all of `num_ctx`, so a larger value is capped. |
 | `models` | see below | Per-model profiles. |
 
 For Ollama every request carries `truncate: false`, `keep_alive`, the model context as `num_ctx`, and `num_gpu: 0` on the `cpu` device. Other providers receive none of these options.
@@ -29,7 +30,7 @@ For Ollama every request carries `truncate: false`, `keep_alive`, the model cont
 | `query_prefix` | `""` | Prepended to the query. |
 | `context_tokens` | `2048` | Model context in tokens. |
 
-A model name is matched exactly, then without its `:tag`, then by the longest profile name it starts with (`embeddinggemma-2:270m` uses `embeddinggemma`). Without a match, no prefixes and a 2048-token context are assumed, with a warning in the report.
+A model name is matched exactly, then without its `:tag`, then by the longest profile name it starts with (`embeddinggemma-2:270m` uses `embeddinggemma`). Without a match there are no prefixes, and the context is the one the provider reports for the model (Ollama reads it from the model file), capped at `max_reported_context`; when the provider cannot say, 2048 tokens are assumed. The report says which case applied.
 
 | Profile | Document prefix | Query prefix | Context |
 |---|---|---|---|

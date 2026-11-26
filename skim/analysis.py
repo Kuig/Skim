@@ -172,11 +172,9 @@ def prepare_analysis(
         apply_to_client(settings.embedding)
     embedder = Embedder(settings.embedding, client)
     warnings: list[str] = []
-    if not embedder.profile_found:
-        warnings.append(
-            f"No profile for embedding model '{settings.embedding.model}': no prefixes, "
-            f"context assumed {embedder.profile.context_tokens} tokens."
-        )
+    profile_warning = embedder.profile_warning()
+    if profile_warning:
+        warnings.append(profile_warning)
     texts = [u.embed_text for u in doc.units]
     key = embedder.cache_key(texts)
     raw_vectors, embed_warnings = _embed(texts, embedder, estimator, key, settings, source_path)

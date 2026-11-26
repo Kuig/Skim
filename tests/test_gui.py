@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from unified_ai_client import ModelInfo
+
 from skim import logger
 from skim.api import condense
 from skim.gui.file_dialog import pick_document
@@ -21,8 +23,11 @@ from fake_embedder import FakeEmbeddingClient
 from support import analyze_text, make_settings
 from test_api import DOC
 
-logging.getLogger("streamlit.runtime.scriptrunner_utils.script_run_context").setLevel(logging.ERROR)
-logging.getLogger("streamlit").setLevel(logging.ERROR)
+# Streamlit resets the level of its loggers whenever an app starts, so its
+# bare-mode warnings are muted with filters, which it leaves alone.
+for _name in ("streamlit", "streamlit.runtime.caching.cache_data_api",
+              "streamlit.runtime.scriptrunner_utils.script_run_context"):
+    logging.getLogger(_name).addFilter(lambda record: record.levelno >= logging.ERROR)
 
 APP = Path(__file__).resolve().parent.parent / "skim" / "gui" / "app.py"
 
@@ -153,6 +158,12 @@ class AppTest(unittest.TestCase):
                              side_effect=lambda provider, model: FakeEmbeddingClient())
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.models = mock.patch("unified_ai_client.list_models", return_value=[
+            ModelInfo(id="nomic-embed-text:latest", provider="ollama"),
+            ModelInfo(id="llama3:8b", provider="ollama", embeddings=False),
+            ModelInfo(id="bge-m3", provider="ollama", embeddings=True),
+        ]).start()
+        self.addCleanup(mock.patch.stopall)
         argv = mock.patch("sys.argv", ["app.py", "--config", str(self.config)])
         argv.start()
         self.addCleanup(argv.stop)
@@ -161,6 +172,7 @@ class AppTest(unittest.TestCase):
         import streamlit as st
 
         st.cache_resource.clear()
+        st.cache_data.clear()
         logger.set_backend("console")
         self.tmp.cleanup()
 
@@ -241,6 +253,73 @@ class AppTest(unittest.TestCase):
         at.button(key="analyse").click().run()
         self.assertFalse(at.exception)
         self.assertEqual([u.kind for u in at.session_state["analysis"].document.units], ["list_item", "list_item"])
+
+    def test_device_and_save_settings(self) -> None:
+        at = self._app()
+        self.assertEqual(at.segmented_control(key="device").value, "cpu")
+        at.segmented_control(key="device").set_value("gpu").run()
+        self.assertIn("on gpu", " ".join(c.value for c in at.sidebar.caption))
+        at.toggle(key="use_tau").set_value(True).run()
+        at.select_slider(key="tau").set_value(0.3).run()
+        at.segmented_control(key="budget_mode").set_value("ratio").run()
+        at.slider(key="budget_ratio").set_value(0.4).run()
+        at.checkbox(key="split_list_items").uncheck().run()
+        at.text_input(key="query_input").set_value("never saved")
+        at.button[[b.label for b in at.button].index("Apply query")].click().run()
+        at.button(key="save_settings").click().run()
+        self.assertFalse(at.exception)
+        self.assertEqual(len(at.sidebar.error), 0)
+        saved = json.loads(self.config.read_text(encoding="utf-8"))
+        self.assertEqual(saved["implementation"], "python")
+        self.assertEqual(saved["embedding"]["device"], "gpu")
+        self.assertFalse(saved["segmentation"]["split_list_items"])
+        self.assertEqual(saved["selection"]["tau"], 0.3)
+        self.assertEqual(saved["selection"]["budget"], {"ratio": 0.4, "max_tokens": None, "min_coverage": None})
+        self.assertNotIn("never saved", self.config.read_text(encoding="utf-8"))
+        at = self._app()
+        self.assertEqual(at.segmented_control(key="device").value, "gpu")
+        self.assertEqual(at.segmented_control(key="budget_mode").value, "ratio")
+
+    def test_embedding_model_menu(self) -> None:
+        at = self._app()
+        menu = at.selectbox(key="embedding_model")
+        self.assertEqual(menu.options, ["bge-m3", "nomic-embed-text:latest"])
+        self.assertEqual(menu.value, "bge-m3")
+        menu.set_value("nomic-embed-text:latest").run()
+        self.assertIn("context 8192 tok · model prefixes", " ".join(c.value for c in at.sidebar.caption))
+        at.text_input(key="source_path").set_value(str(self.doc))
+        at.button(key="analyse").click().run()
+        self.assertFalse(at.exception)
+        self.assertEqual(at.session_state["result"].report.model, "nomic-embed-text:latest")
+        at.button(key="save_settings").click().run()
+        saved = json.loads(self.config.read_text(encoding="utf-8"))
+        self.assertEqual(saved["embedding"]["model"], "nomic-embed-text:latest")
+        self.models.return_value = [ModelInfo(id="all-minilm", provider="ollama", context_length=512),
+                                    ModelInfo(id="mystery", provider="ollama"),
+                                    ModelInfo(id="wide", provider="ollama", context_length=262144)]
+        at.button(key="refresh_models").click().run()
+        menu = at.selectbox(key="embedding_model")
+        self.assertEqual(menu.options, ["nomic-embed-text:latest", "all-minilm", "mystery", "wide"])
+        self.assertIn("is not offered by 'ollama' now", " ".join(c.value for c in at.sidebar.caption))
+        menu.set_value("all-minilm").run()
+        self.assertIn("No profile for 'all-minilm': no prefixes and the 512-token context reported by 'ollama'",
+                      " ".join(c.value for c in at.sidebar.caption))
+        at.selectbox(key="embedding_model").set_value("mystery").run()
+        self.assertIn("no prefixes and a 2048-token context", " ".join(c.value for c in at.sidebar.caption))
+        at.selectbox(key="embedding_model").set_value("wide").run()
+        self.assertIn("a 8192-token context ('ollama' reports 262144, capped)",
+                      " ".join(c.value for c in at.sidebar.caption))
+
+    def test_embedding_model_typed_when_listing_fails(self) -> None:
+        self.models.side_effect = OSError("connection refused")
+        at = self._app()
+        self.assertFalse(at.exception)
+        self.assertEqual(at.text_input(key="embedding_model").value, "bge-m3")
+        self.assertIn("could not be listed (connection refused)", " ".join(c.value for c in at.sidebar.caption))
+        at.text_input(key="embedding_model").set_value("mxbai-embed-large").run()
+        at.text_input(key="source_path").set_value(str(self.doc))
+        at.button(key="analyse").click().run()
+        self.assertEqual(at.session_state["result"].report.model, "mxbai-embed-large")
 
     def test_missing_file_reports_error(self) -> None:
         at = self._app()

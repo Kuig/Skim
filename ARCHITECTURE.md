@@ -50,7 +50,7 @@ Between analysis and selection sits `AnalysisData`. It is the only thing the sel
 
 Between selection and rendering sits the kept mask. `Layout` computes from it both the cost the greedy optimises and the groups the renderer prints, so the cost model and the output cannot disagree.
 
-Between Skim and UnifiedAiClient sits `EmbeddingClient`, a two-method protocol. The tests replace it with a deterministic fake that also reproduces the client's context-overflow error.
+Between Skim and UnifiedAiClient sits `EmbeddingClient`, a three-method protocol: embed a batch, embed one text, and report the model's context (asked only for a model without a profile). The tests replace it with a deterministic fake that also reproduces the client's context-overflow error.
 
 ## Cross-cutting concerns
 

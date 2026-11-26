@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from unified_ai_client import ModelInfo
+
 from skim import logger
 from skim.embedding import Embedder, EmbeddingCacheFile, UacEmbeddingClient, cache_path_for
 from skim.errors import EmbeddingContextError, ParameterError, SkimError
@@ -239,6 +241,57 @@ class UacClientTest(unittest.TestCase):
             self.assertEqual(client.embed_one("q", {}), [2.0])
         batch.assert_called_once_with("ollama", "bge-m3", ["a"], extra_options={"truncate": False})
         one.assert_called_once_with("ollama", "bge-m3", "q", extra_options=None)
+
+    def test_context_length_lookup(self) -> None:
+        listed = [ModelInfo(id="mystery:latest", provider="ollama", context_length=4096),
+                  ModelInfo(id="silent:1b", provider="ollama")]
+        cases = [("mystery", (4096, "")), ("mystery:latest", (4096, "")), ("silent:1b", (None, "does not report")),
+                 ("absent", (None, "does not list it"))]
+        with mock.patch("unified_ai_client.list_models", return_value=listed):
+            for model, (tokens, note) in cases:
+                with self.subTest(model=model):
+                    found, reason = UacEmbeddingClient("ollama", model).context_length()
+                    self.assertEqual(found, tokens)
+                    self.assertIn(note, reason)
+        with mock.patch("unified_ai_client.list_models", side_effect=OSError("refused")):
+            self.assertEqual(UacEmbeddingClient("ollama", "x").context_length(),
+                             (None, "the models of 'ollama' could not be listed: refused"))
+
+
+class ReportedContextTest(unittest.TestCase):
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_unknown_model_uses_reported_context(self) -> None:
+        embedder, _client = make(FakeEmbeddingClient(context=4096), model="mystery")
+        self.assertFalse(embedder.profile_found)
+        self.assertEqual(embedder.profile.context_tokens, 4096)
+        self.assertEqual(embedder.request_options()["context_size"], 4096)
+        self.assertIn("context of 4096 tokens (as reported by 'ollama')", embedder.profile_warning())
+
+    def test_reported_context_is_capped(self) -> None:
+        embedder, _client = make(FakeEmbeddingClient(context=262144), model="mystery")
+        self.assertEqual(embedder.profile.context_tokens, 8192)
+        self.assertEqual(embedder.request_options()["context_size"], 8192)
+        self.assertIn("'ollama' reports 262144, capped by embedding.max_reported_context", embedder.profile_warning())
+        embedder, _client = make(FakeEmbeddingClient(context=262144), model="mystery", max_reported_context=32768)
+        self.assertEqual(embedder.profile.context_tokens, 32768)
+
+    def test_unknown_model_without_report_keeps_default(self) -> None:
+        embedder, _client = make(FakeEmbeddingClient(), model="mystery")
+        self.assertEqual(embedder.profile.context_tokens, 2048)
+        self.assertIn("context assumed 2048 tokens (the fake does not report it)", embedder.profile_warning())
+
+    def test_profile_wins_over_report(self) -> None:
+        client = FakeEmbeddingClient(context=4096)
+        with mock.patch.object(client, "context_length", wraps=client.context_length) as lookup:
+            embedder, _client = make(client, model="bge-m3")
+        lookup.assert_not_called()
+        self.assertEqual(embedder.profile.context_tokens, 8192)
+        self.assertIsNone(embedder.profile_warning())
 
 
 if __name__ == "__main__":

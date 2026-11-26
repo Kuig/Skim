@@ -21,6 +21,11 @@ about half the context, a chunk that still overflows is halved again, and the
 unit's vector is the mean of the normalised chunk vectors weighted by chunk
 length. The split affects the embedding only; the unit stays whole in the
 text.
+
+A model without a profile in the settings gets no prefixes and the context the
+provider reports for it (Ollama reads it from the model file), capped at
+``max_reported_context``, or a conservative default when the provider cannot
+say.
 """
 from __future__ import annotations
 
@@ -28,7 +33,7 @@ import hashlib
 import json
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -53,7 +58,7 @@ _MIN_CHUNK_CHARS = 16
 
 
 class EmbeddingClient(Protocol):
-    """The two embedding calls Skim needs; implemented over UnifiedAiClient."""
+    """The calls Skim needs from a provider; implemented over UnifiedAiClient."""
 
     def embed_batch(self, texts: list[str], extra_options: dict[str, Any]) -> list[list[float]]:
         """Embed several texts in one request, returning vectors in order."""
@@ -61,6 +66,14 @@ class EmbeddingClient(Protocol):
 
     def embed_one(self, text: str, extra_options: dict[str, Any]) -> list[float]:
         """Embed one text."""
+        ...
+
+    def context_length(self) -> tuple[int | None, str]:
+        """The model's context in tokens as the provider reports it.
+
+        Returns:
+            (tokens, "") when known, else (None, the reason).
+        """
         ...
 
 
@@ -87,6 +100,22 @@ class UacEmbeddingClient:
         from unified_ai_client import get_embedding
 
         return get_embedding(self.provider, self.model, text, extra_options=extra_options or None)
+
+    def context_length(self) -> tuple[int | None, str]:
+        """Look the model up with ``list_models()``; a bare name also matches its ``:latest`` tag."""
+        from unified_ai_client import list_models
+
+        try:
+            models = list_models(self.provider)
+        except Exception as exc:  # any failure only means the context stays unknown
+            return None, f"the models of '{self.provider}' could not be listed: {exc or type(exc).__name__}"
+        names = {self.model, f"{self.model}:latest"}
+        for info in models:
+            if info.id in names:
+                if info.context_length:
+                    return info.context_length, ""
+                return None, f"'{self.provider}' does not report its context"
+        return None, f"'{self.provider}' does not list it"
 
 
 @dataclass
@@ -119,6 +148,28 @@ class Embedder:
         self.profile: ModelProfile
         self.profile, self.profile_found = settings.profile()
         self.client: EmbeddingClient = client or UacEmbeddingClient(settings.provider, settings.model)
+        self.reported_context: int | None = None
+        self.context_note = ""
+        if not self.profile_found:
+            self.reported_context, self.context_note = self.client.context_length()
+            if self.reported_context:
+                context = min(self.reported_context, settings.max_reported_context)
+                self.profile = replace(self.profile, context_tokens=context)
+
+    def profile_warning(self) -> str | None:
+        """Report line for a model without a profile, ``None`` when it has one."""
+        if self.profile_found:
+            return None
+        name = self.settings.model
+        if self.reported_context:
+            context = self.profile.context_tokens
+            source = f"as reported by '{self.settings.provider}'"
+            if self.reported_context > context:
+                source = (f"'{self.settings.provider}' reports {self.reported_context}, capped by "
+                          "embedding.max_reported_context")
+            return f"No profile for embedding model '{name}': no prefixes, context of {context} tokens ({source})."
+        return (f"No profile for embedding model '{name}': no prefixes, context assumed "
+                f"{self.profile.context_tokens} tokens ({self.context_note}).")
 
     @property
     def device(self) -> str:

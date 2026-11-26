@@ -38,6 +38,8 @@ class FakeEmbeddingClient:
         max_chars: Inputs longer than this (prefix included) overflow.
         prefixes: Prefixes to strip before computing a vector.
         dims: Vector size.
+        context: Context reported by ``context_length()``; ``None`` reports
+            it as unknown.
     """
 
     def __init__(
@@ -46,12 +48,18 @@ class FakeEmbeddingClient:
         max_chars: int | None = None,
         prefixes: tuple[str, ...] = (),
         dims: int = DIMENSIONS,
+        context: int | None = None,
     ) -> None:
         self.explicit = dict(explicit or {})
         self.max_chars = max_chars
         self.prefixes = tuple(sorted(prefixes, key=len, reverse=True))
         self.dims = dims
+        self.context = context
         self.calls: list[tuple[str, list[str], dict[str, Any]]] = []
+
+    def context_length(self) -> tuple[int | None, str]:
+        """The configured context, or unknown."""
+        return (self.context, "") if self.context else (None, "the fake does not report it")
 
     @property
     def call_count(self) -> int:
