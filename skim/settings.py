@@ -1,0 +1,419 @@
+"""Settings of Skim, loaded from ``config.json``.
+
+The file is optional: every field has a default. Keys are snake_case and
+mirror the dataclasses below. Loading is tolerant: unknown keys are dropped
+with a warning, missing keys take their default. Values are then validated and
+an invalid one raises :class:`~skim.errors.ConfigurationError`.
+
+Dictionaries of named entries (``embedding.models``, ``languages``,
+``selection.atomic_policies``) are merged over the built-in entries, so a file
+that configures one model keeps the others; an entry whose name matches a
+built-in one is merged field by field over it. ``selection.budget`` is the
+exception: it is replaced as a whole, because its modes are mutually exclusive.
+"""
+from __future__ import annotations
+
+import json
+import typing
+from dataclasses import MISSING, asdict, dataclass, field, fields, is_dataclass
+from pathlib import Path
+from typing import Any
+
+from skim.errors import ConfigurationError, ParameterError
+from skim.logger import log_warning
+from skim.models import SelectionParams
+
+__all__ = [
+    "CONFIG_FILENAME",
+    "DEVICES",
+    "IMPLEMENTATIONS",
+    "OVERSIZE_POLICIES",
+    "ModelProfile",
+    "EmbeddingSettings",
+    "SegmentationSettings",
+    "LanguageProfile",
+    "StateSettings",
+    "SkimSettings",
+    "resolve_config_path",
+    "apply_to_client",
+]
+
+CONFIG_FILENAME = "config.json"
+DEVICES: tuple[str, ...] = ("cpu", "gpu")
+IMPLEMENTATIONS: tuple[str, ...] = ("auto", "python", "numpy")
+OVERSIZE_POLICIES: tuple[str, ...] = ("split", "error")
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+_UNKNOWN_MODEL_CONTEXT = 2048
+
+
+@dataclass
+class ModelProfile:
+    """Per-model embedding settings.
+
+    Attributes:
+        document_prefix: Text prepended to every unit before embedding.
+        query_prefix: Text prepended to the query before embedding.
+        context_tokens: Context window of the model, in tokens. Sent to Ollama
+            as ``num_ctx`` and used to keep over-long units out of batches.
+    """
+
+    document_prefix: str = ""
+    query_prefix: str = ""
+    context_tokens: int = _UNKNOWN_MODEL_CONTEXT
+
+
+def _default_model_profiles() -> dict[str, ModelProfile]:
+    return {
+        "bge-m3": ModelProfile(context_tokens=8192),
+        "embeddinggemma": ModelProfile(
+            document_prefix="title: none | text: ",
+            query_prefix="task: search result | query: ",
+            context_tokens=2048,
+        ),
+        "nomic-embed-text": ModelProfile(
+            document_prefix="search_document: ",
+            query_prefix="search_query: ",
+            context_tokens=8192,
+        ),
+        "mxbai-embed-large": ModelProfile(
+            query_prefix="Represent this sentence for searching relevant passages: ",
+            context_tokens=512,
+        ),
+    }
+
+
+@dataclass
+class EmbeddingSettings:
+    """How embeddings are obtained.
+
+    Attributes:
+        provider: UnifiedAiClient provider name.
+        model: Embedding model name.
+        url: Provider endpoint; ``None`` keeps the client's own setting.
+        timeout: Seconds per request; ``None`` keeps the client's own setting.
+        device: ``"cpu"`` loads the model on CPU only (Ollama ``num_gpu: 0``)
+            so that a chat model already in VRAM is not evicted; ``"gpu"``
+            leaves placement to the server.
+        keep_alive: How long the server keeps the embedding model loaded.
+        num_thread: CPU threads for the model; ``None`` lets the server decide.
+        batch_size: Units per embedding request.
+        oversize_policy: What to do with a unit longer than the context:
+            ``"split"`` embeds it in pieces and averages them, ``"error"``
+            raises.
+        isolate_ratio: Units whose estimated tokens exceed this fraction of the
+            context are sent alone, outside batches.
+        cache_sidecar: Store embeddings in a file next to the input document.
+        models: Per-model profiles. A model name is looked up exactly, then
+            without its ``:tag``, then by the longest profile name it starts
+            with.
+    """
+
+    provider: str = "ollama"
+    model: str = "bge-m3"
+    url: str | None = None
+    timeout: int | None = None
+    device: str = "cpu"
+    keep_alive: str | int = "1m"
+    num_thread: int | None = None
+    batch_size: int = 32
+    oversize_policy: str = "split"
+    isolate_ratio: float = 0.8
+    cache_sidecar: bool = False
+    models: dict[str, ModelProfile] = field(default_factory=_default_model_profiles)
+
+    def profile(self, model: str | None = None) -> tuple[ModelProfile, bool]:
+        """Return the profile of a model and whether it was found.
+
+        Args:
+            model: Model name; defaults to :attr:`model`.
+
+        Returns:
+            The matching profile, or a default profile with no prefixes and a
+            conservative context when none matches, and a flag telling which.
+        """
+        name = model or self.model
+        if name in self.models:
+            return self.models[name], True
+        base = name.split(":", 1)[0]
+        if base in self.models:
+            return self.models[base], True
+        candidates = [key for key in self.models if base.startswith(key)]
+        if candidates:
+            return self.models[max(candidates, key=len)], True
+        return ModelProfile(), False
+
+
+@dataclass
+class SegmentationSettings:
+    """How the text is split into sections and units.
+
+    Attributes:
+        default_language: Language used when detection is inconclusive.
+        max_section_tokens: A section (or a document without headings) longer
+            than this is split into synthetic sections.
+        min_section_units: Smallest synthetic section, in units.
+        list_item_split_tokens: A list item longer than this is split into
+            sentences like a paragraph.
+    """
+
+    default_language: str = "en"
+    max_section_tokens: int = 1200
+    min_section_units: int = 3
+    list_item_split_tokens: int = 150
+
+
+@dataclass
+class LanguageProfile:
+    """Per-language resources.
+
+    Attributes:
+        token_chars: Average characters per token, used by the token estimate.
+        abbreviations: Abbreviations that do not end a sentence (without the
+            final period, lower case); ``None`` uses the built-in list.
+        connectives: Opening words that make a unit dependent on the previous
+            one (lower case); ``None`` uses the built-in list.
+    """
+
+    token_chars: float = 4.0
+    abbreviations: list[str] | None = None
+    connectives: list[str] | None = None
+
+
+def _default_languages() -> dict[str, LanguageProfile]:
+    return {
+        "en": LanguageProfile(token_chars=4.0),
+        "it": LanguageProfile(token_chars=3.6),
+    }
+
+
+@dataclass
+class StateSettings:
+    """Retention of results for ``expand``.
+
+    Attributes:
+        sidecar: Also save each result to a file next to the input document.
+        max_results: Results kept in memory; the oldest are dropped first.
+    """
+
+    sidecar: bool = False
+    max_results: int = 64
+
+
+@dataclass
+class SkimSettings:
+    """All settings of Skim.
+
+    Attributes:
+        embedding: Embedding provider, model and request options.
+        implementation: Vector implementation: ``"auto"`` (numpy when
+            installed), ``"python"`` or ``"numpy"``.
+        segmentation: Sectioning and unit splitting.
+        languages: Per-language resources, keyed by language code.
+        selection: Default selection parameters.
+        state: Retention of results for ``expand``.
+    """
+
+    embedding: EmbeddingSettings = field(default_factory=EmbeddingSettings)
+    implementation: str = "auto"
+    segmentation: SegmentationSettings = field(default_factory=SegmentationSettings)
+    languages: dict[str, LanguageProfile] = field(default_factory=_default_languages)
+    selection: SelectionParams = field(default_factory=SelectionParams)
+    state: StateSettings = field(default_factory=StateSettings)
+
+    @classmethod
+    def load(cls, path: str | Path | None = None) -> SkimSettings:
+        """Load settings from a JSON file, falling back to defaults.
+
+        Args:
+            path: Path of the file. ``None`` looks for ``config.json`` in the
+                current directory, then at the project root.
+
+        Returns:
+            The validated settings.
+
+        Raises:
+            ConfigurationError: The file is not valid JSON or holds an invalid
+                value.
+            FileNotFoundError: An explicit ``path`` does not exist.
+        """
+        resolved = resolve_config_path(path)
+        if resolved is None:
+            return cls()
+        try:
+            with open(resolved, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except json.JSONDecodeError as exc:
+            raise ConfigurationError(f"{resolved} is not valid JSON: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ConfigurationError(f"{resolved} must contain a JSON object.")
+        settings = _build(cls, data, str(resolved))
+        settings.validate()
+        return settings
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], source: str = "settings") -> SkimSettings:
+        """Build validated settings from a dict shaped like ``config.json``.
+
+        Args:
+            data: The settings, with the same keys as the file.
+            source: Name used in warnings about unknown keys.
+
+        Returns:
+            The validated settings.
+        """
+        settings = _build(cls, data, source)
+        settings.validate()
+        return settings
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the settings as nested JSON-compatible dicts."""
+        return asdict(self)
+
+    def validate(self) -> None:
+        """Check every value.
+
+        Raises:
+            ConfigurationError: A value is out of range or unknown.
+        """
+        emb = self.embedding
+        _check_choice("embedding.device", emb.device, DEVICES)
+        _check_choice("embedding.oversize_policy", emb.oversize_policy, OVERSIZE_POLICIES)
+        _check_choice("implementation", self.implementation, IMPLEMENTATIONS)
+        if not emb.provider or not emb.model:
+            raise ConfigurationError("embedding.provider and embedding.model must not be empty.")
+        _check_positive("embedding.batch_size", emb.batch_size)
+        if not 0 < emb.isolate_ratio <= 1:
+            raise ConfigurationError(f"embedding.isolate_ratio must be in (0, 1], got {emb.isolate_ratio}.")
+        for name, profile in emb.models.items():
+            _check_positive(f"embedding.models.{name}.context_tokens", profile.context_tokens)
+        seg = self.segmentation
+        _check_positive("segmentation.max_section_tokens", seg.max_section_tokens)
+        _check_positive("segmentation.min_section_units", seg.min_section_units)
+        _check_positive("segmentation.list_item_split_tokens", seg.list_item_split_tokens)
+        if seg.default_language not in self.languages:
+            raise ConfigurationError(
+                f"segmentation.default_language '{seg.default_language}' has no entry in languages."
+            )
+        for code, lang in self.languages.items():
+            if lang.token_chars <= 0:
+                raise ConfigurationError(f"languages.{code}.token_chars must be positive, got {lang.token_chars}.")
+        _check_positive("state.max_results", self.state.max_results)
+        try:
+            self.selection.validate()
+        except ParameterError as exc:
+            raise ConfigurationError(f"selection: {exc}") from exc
+
+
+def resolve_config_path(path: str | Path | None = None) -> Path | None:
+    """Find the settings file.
+
+    Args:
+        path: Explicit path; it must exist.
+
+    Returns:
+        The explicit path, else ``config.json`` in the current directory, else
+        ``config.json`` at the project root, else ``None``.
+
+    Raises:
+        FileNotFoundError: An explicit ``path`` does not exist.
+    """
+    if path is not None:
+        explicit = Path(path)
+        if not explicit.is_file():
+            raise FileNotFoundError(f"Settings file not found: {explicit}")
+        return explicit
+    for candidate in (Path.cwd() / CONFIG_FILENAME, _PROJECT_ROOT / CONFIG_FILENAME):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _check_choice(name: str, value: Any, choices: tuple[str, ...]) -> None:
+    if value not in choices:
+        raise ConfigurationError(f"{name} must be one of {choices}, got {value!r}.")
+
+
+def _check_positive(name: str, value: Any) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ConfigurationError(f"{name} must be a positive integer, got {value!r}.")
+
+
+def _build(cls: type, data: Any, where: str) -> Any:
+    """Build dataclass ``cls`` from ``data``, recursing into nested dataclasses."""
+    if not isinstance(data, dict):
+        raise ConfigurationError(f"{where} must be a JSON object, got {type(data).__name__}.")
+    hints = typing.get_type_hints(cls)
+    known = {f.name: f for f in fields(cls)}
+    unknown = sorted(set(data) - set(known))
+    if unknown:
+        log_warning(f"Ignoring unknown keys in {where}: {', '.join(unknown)}")
+    kwargs: dict[str, Any] = {}
+    for name, value in data.items():
+        if name not in known:
+            continue
+        kwargs[name] = _convert(hints[name], known[name], value, f"{where}.{name}")
+    return cls(**kwargs)
+
+
+def _field_default(fld: Any) -> Any:
+    if fld.default_factory is not MISSING:
+        return fld.default_factory()
+    if fld.default is not MISSING:
+        return fld.default
+    return None
+
+
+def _convert(hint: Any, fld: Any, value: Any, where: str) -> Any:
+    if is_dataclass(hint):
+        return _build(hint, value, where)
+    origin = typing.get_origin(hint)
+    if origin is dict:
+        if not isinstance(value, dict):
+            raise ConfigurationError(f"{where} must be a JSON object.")
+        _key_type, value_type = typing.get_args(hint)
+        merged = dict(_field_default(fld) or {})
+        for key, entry in value.items():
+            if is_dataclass(value_type):
+                base = asdict(merged[key]) if key in merged else {}
+                if not isinstance(entry, dict):
+                    raise ConfigurationError(f"{where}.{key} must be a JSON object.")
+                base.update(entry)
+                merged[key] = _build(value_type, base, f"{where}.{key}")
+            else:
+                merged[key] = entry
+        return merged
+    return value
+
+
+_applied: tuple[Any, ...] | None = None
+
+
+def apply_to_client(settings: EmbeddingSettings) -> None:
+    """Register the provider endpoint and timeout with UnifiedAiClient.
+
+    Only ``url`` and ``timeout`` are registered, and only when set: they are
+    provider-wide, and leaving them unset keeps whatever the host process
+    registered. Model options (device, ``keep_alive``, ``num_ctx``) are never
+    registered, because the client would also apply them to chat models; they
+    travel with each embedding request instead. Registration happens at most
+    once per distinct value.
+
+    Args:
+        settings: The embedding settings in force.
+    """
+    global _applied
+    current = (settings.provider, settings.url, settings.timeout)
+    if current == _applied:
+        return
+    options: dict[str, Any] = {}
+    if settings.url is not None:
+        options["url"] = settings.url
+    if settings.timeout is not None:
+        options["timeout"] = settings.timeout
+    if options:
+        from unified_ai_client import configure_provider
+
+        configure_provider(settings.provider, **options)
+    _applied = current

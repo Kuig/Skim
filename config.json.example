@@ -1,0 +1,83 @@
+{
+    "embedding": {
+        "provider": "ollama",
+        "model": "bge-m3",
+        "url": null,
+        "timeout": null,
+        "device": "cpu",
+        "keep_alive": "1m",
+        "num_thread": null,
+        "batch_size": 32,
+        "oversize_policy": "split",
+        "isolate_ratio": 0.8,
+        "cache_sidecar": false,
+        "models": {
+            "bge-m3": {
+                "document_prefix": "",
+                "query_prefix": "",
+                "context_tokens": 8192
+            },
+            "embeddinggemma": {
+                "document_prefix": "title: none | text: ",
+                "query_prefix": "task: search result | query: ",
+                "context_tokens": 2048
+            },
+            "nomic-embed-text": {
+                "document_prefix": "search_document: ",
+                "query_prefix": "search_query: ",
+                "context_tokens": 8192
+            },
+            "mxbai-embed-large": {
+                "document_prefix": "",
+                "query_prefix": "Represent this sentence for searching relevant passages: ",
+                "context_tokens": 512
+            }
+        }
+    },
+    "implementation": "auto",
+    "segmentation": {
+        "default_language": "en",
+        "max_section_tokens": 1200,
+        "min_section_units": 3,
+        "list_item_split_tokens": 150
+    },
+    "languages": {
+        "en": {
+            "token_chars": 4.0,
+            "abbreviations": null,
+            "connectives": null
+        },
+        "it": {
+            "token_chars": 3.6,
+            "abbreviations": null,
+            "connectives": null
+        }
+    },
+    "selection": {
+        "theme_mode": null,
+        "mixed_centroid": "document",
+        "gamma": 0.5,
+        "tau": null,
+        "budget": {
+            "ratio": null,
+            "max_tokens": null,
+            "min_coverage": 0.9
+        },
+        "cost_exponent": 1.0,
+        "dependency_penalty": 0.3,
+        "lexical_weight": 0.0,
+        "relevance_normalization": "zscore",
+        "atomic_policies": {
+            "code": "select",
+            "table": "select",
+            "math": "select",
+            "html": "select",
+            "image": "keep",
+            "front_matter": "drop"
+        }
+    },
+    "state": {
+        "sidecar": false,
+        "max_results": 64
+    }
+}

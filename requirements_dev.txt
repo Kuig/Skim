@@ -1,0 +1,2 @@
+-e ../UnifiedAiClient
+-e .[gui,numpy]
