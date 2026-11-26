@@ -1,0 +1,338 @@
+from __future__ import annotations
+
+import statistics
+import unittest
+
+from skim import logger
+from skim.errors import BudgetTooSmallError
+from skim.models import BudgetSpec, SelectionParams
+from skim.scoring import compute_scores, lexical_scores, unit_policy
+
+from support import analyze_text, backends, make_settings, run_selection, topic_vector
+
+
+def kept_texts(analysis, outcome) -> list[str]:
+    return [analysis.document.unit_text(i) for i, k in enumerate(outcome.kept) if k]
+
+
+def rendered_tokens(layout, outcome) -> int:
+    return layout.estimator.from_chars(layout.rendered_length(outcome.kept))
+
+
+class RedundancyTest(unittest.TestCase):
+    """Three near-identical sentences and a distinct one, budget for two units."""
+
+    TEXT = "# Topic\n\nCats are lovely pets. Cats are lovely pals. Cats are lovely mates. Dogs bark at night."
+    EXPLICIT = {
+        "Cats are lovely pets.": topic_vector(0, 1, spread=0.02),
+        "Cats are lovely pals.": topic_vector(0, 2, spread=0.02),
+        "Cats are lovely mates.": topic_vector(0, 3, spread=0.02),
+        "Dogs bark at night.": topic_vector(1),
+    }
+
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_keeps_distinct_and_one_duplicate(self) -> None:
+        for name in backends():
+            with self.subTest(implementation=name):
+                analysis, _s, layout, _o = run_selection(self.TEXT, explicit=self.EXPLICIT, implementation=name)
+                two = [False, False, False, True]
+                two[0] = True
+                budget = layout.estimator.from_chars(layout.rendered_length(two))
+                three = [True, True, False, True]
+                self.assertGreater(layout.estimator.from_chars(layout.rendered_length(three)), budget)
+                analysis, _s, layout, outcome = run_selection(
+                    self.TEXT, explicit=self.EXPLICIT, implementation=name,
+                    budget=BudgetSpec(max_tokens=budget),
+                )
+                kept = kept_texts(analysis, outcome)
+                self.assertEqual(len(kept), 2)
+                self.assertIn("Dogs bark at night.", kept)
+                self.assertEqual(sum(1 for k in kept if k.startswith("Cats")), 1)
+                self.assertLessEqual(rendered_tokens(layout, outcome), budget)
+
+
+class CeilingTest(unittest.TestCase):
+    TEXT = "\n\n".join(
+        [f"# Section {s}\n\n" + " ".join(f"Sentence {s}-{k} talks about item {k * s} in detail." for k in range(6))
+         for s in range(1, 4)]
+        + ["- list one here\n- list two here\n- list three here", "```\ncode block\n```"]
+    )
+
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_never_exceeds_ceiling(self) -> None:
+        for name in backends():
+            for ratio in (0.3, 0.45, 0.6, 0.8, 0.95):
+                for exponent in (0.0, 1.0, 2.0):
+                    with self.subTest(implementation=name, ratio=ratio, r=exponent):
+                        params = SelectionParams(budget=BudgetSpec(ratio=ratio), cost_exponent=exponent,
+                                                 dependency_penalty=0.5, lexical_weight=0.5)
+                        _a, _s, layout, outcome = run_selection(self.TEXT, params=params, implementation=name)
+                        self.assertIsNotNone(outcome.budget_tokens)
+                        self.assertLessEqual(rendered_tokens(layout, outcome), outcome.budget_tokens)
+                        self.assertEqual(outcome.budget_mode, "ratio")
+
+    def test_max_tokens_and_within_budget(self) -> None:
+        analysis, _s, layout, outcome = run_selection(self.TEXT, budget=BudgetSpec(max_tokens=10_000))
+        self.assertTrue(outcome.unchanged)
+        self.assertEqual(outcome.coverage, 1.0)
+        self.assertTrue(all(r == 0 for r in outcome.residual))
+        _a, _s, _l, outcome = run_selection(self.TEXT, budget=BudgetSpec(ratio=1.0))
+        self.assertTrue(outcome.unchanged)
+
+    def test_mandatory_parts_over_ceiling(self) -> None:
+        with self.assertRaises(BudgetTooSmallError) as caught:
+            run_selection(self.TEXT, budget=BudgetSpec(max_tokens=5))
+        minimum = caught.exception.min_tokens
+        self.assertGreater(minimum, 5)
+        _a, _s, layout, outcome = run_selection(self.TEXT, budget=BudgetSpec(max_tokens=minimum))
+        self.assertLessEqual(rendered_tokens(layout, outcome), minimum)
+
+    def test_drop_blocks_are_cut_even_when_everything_fits(self) -> None:
+        text = "---\ntitle: x\n---\n\nOne sentence. Two sentence."
+        analysis, _s, _l, outcome = run_selection(text, budget=BudgetSpec(max_tokens=10_000))
+        self.assertFalse(outcome.kept[0])
+        self.assertFalse(outcome.unchanged)
+        self.assertTrue(all(outcome.kept[1:]))
+
+    def test_keep_blocks_always_kept(self) -> None:
+        params = SelectionParams(atomic_policies={"code": "keep"})
+        analysis, _s, layout, outcome = run_selection(self.TEXT, params=params, budget=BudgetSpec(ratio=0.3))
+        code = [u.id for u in analysis.document.units if u.kind == "code"][0]
+        self.assertTrue(outcome.kept[code])
+        self.assertIsNone(outcome.rank[code])
+        self.assertGreater(outcome.coverage_gain[code], 0)
+
+
+class SingleUnitComparisonTest(unittest.TestCase):
+    """Lin & Bilmes: a single valuable unit can beat the cost-scaled greedy."""
+
+    def test_best_single_unit_wins(self) -> None:
+        logger.set_backend("silent")
+        try:
+            long = [f"Long sentence number {k} " + "about the main subject " * 4 + "ends." for k in range(4)]
+            text = "# T\n\n" + " ".join([long[0], long[1], "Hi.", long[2], long[3]])
+            explicit = {s: topic_vector(0, k + 1, spread=0.01) for k, s in enumerate(long)}
+            explicit["Hi."] = topic_vector(3)
+            params = SelectionParams(cost_exponent=1.0, dependency_penalty=0.0)
+            analysis, _s, layout, _o = run_selection(text, params=params, explicit=explicit)
+            only_first = [True, False, False, False, False]
+            budget = layout.estimator.from_chars(layout.rendered_length(only_first))
+            analysis, _s, layout, outcome = run_selection(
+                text, params=params, explicit=explicit, budget=BudgetSpec(max_tokens=budget))
+            kept = kept_texts(analysis, outcome)
+            self.assertEqual(len(kept), 1)
+            self.assertTrue(kept[0].startswith("Long sentence"))
+            self.assertLess(outcome.rank[2], outcome.rank[0])
+        finally:
+            logger.set_backend("console")
+
+
+class MinCoverageTest(unittest.TestCase):
+    TEXT = CeilingTest.TEXT
+
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_threshold_reached_and_monotone(self) -> None:
+        for name in backends():
+            with self.subTest(implementation=name):
+                previous_tokens = -1
+                for threshold in (0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 1.0):
+                    params = SelectionParams(budget=BudgetSpec(min_coverage=threshold), tau=0.5)
+                    _a, _s, layout, outcome = run_selection(self.TEXT, params=params, implementation=name, query=None)
+                    self.assertGreaterEqual(outcome.coverage, threshold - 1e-9)
+                    tokens = rendered_tokens(layout, outcome)
+                    self.assertGreaterEqual(tokens, previous_tokens)
+                    previous_tokens = tokens
+                self.assertTrue(outcome.unchanged)
+
+    def test_default_budget_is_min_coverage(self) -> None:
+        _a, _s, _l, outcome = run_selection(self.TEXT, budget=BudgetSpec())
+        self.assertEqual((outcome.budget_mode, outcome.budget_value), ("min_coverage", 0.9))
+        self.assertIsNone(outcome.budget_tokens)
+
+    def test_full_order_ranks_every_candidate(self) -> None:
+        analysis, scores, _l, outcome = run_selection(self.TEXT)
+        candidates = [i for i, p in enumerate(scores.policy) if p == "select"]
+        self.assertEqual(sorted(outcome.rank[i] for i in candidates), list(range(1, len(candidates) + 1)))
+        self.assertEqual(len(outcome.steps), len(candidates))
+        coverages = [step.coverage for step in outcome.steps]
+        self.assertEqual(coverages, sorted(coverages))
+        self.assertAlmostEqual(coverages[-1], 1.0)
+
+
+class TauTest(unittest.TestCase):
+    def test_lower_tau_raises_mean_adherence(self) -> None:
+        logger.set_backend("silent")
+        try:
+            sentences, explicit = [], {}
+            for topic in range(3):
+                for k in range(4):
+                    sentence = f"Sentence on topic {topic} variant {k}."
+                    sentences.append(sentence)
+                    explicit[sentence] = topic_vector(topic, k + 1, spread=0.3)
+            explicit["topic zero"] = topic_vector(0)
+            text = "# Mixed\n\n" + " ".join(sentences)
+            for name in backends():
+                with self.subTest(implementation=name):
+                    means = []
+                    for tau in (None, 2.0, 0.5, 0.1):
+                        params = SelectionParams(tau=tau, budget=BudgetSpec(ratio=0.45))
+                        analysis, scores, _l, outcome = run_selection(
+                            text, params=params, query="topic zero", explicit=explicit, implementation=name)
+                        if tau is None:
+                            self.assertEqual(set(scores.weights), {1.0})
+                        kept = [i for i, k in enumerate(outcome.kept) if k]
+                        means.append(statistics.fmean(scores.relevance[i] for i in kept))
+                    for earlier, later in zip(means, means[1:]):
+                        self.assertGreaterEqual(later + 1e-9, earlier)
+                    self.assertGreater(means[-1], means[0])
+        finally:
+            logger.set_backend("console")
+
+
+class DependencyTest(unittest.TestCase):
+    FILLER_ONE = "Filler one is a long sentence with many words that make it costly to keep."
+    FILLER_TWO = "Filler two is a long sentence with many words that make it costly to keep."
+    TEXT = f"# D\n\n{FILLER_ONE} However, it went. Somehow, it went. {FILLER_TWO}"
+    EXPLICIT = {
+        FILLER_ONE: topic_vector(0),
+        "However, it went.": topic_vector(1),
+        "Somehow, it went.": topic_vector(1),
+        FILLER_TWO: topic_vector(2),
+    }
+
+    def test_penalty_demotes_dependent_unit(self) -> None:
+        logger.set_backend("silent")
+        try:
+            for name in backends():
+                with self.subTest(implementation=name):
+                    analysis, scores, _l, outcome = run_selection(
+                        self.TEXT, params=SelectionParams(dependency_penalty=0.0), explicit=self.EXPLICIT,
+                        implementation=name)
+                    self.assertEqual(scores.predecessor[1], 0)
+                    self.assertIsNone(scores.predecessor[2])
+                    self.assertLess(outcome.rank[1], outcome.rank[2])
+                    _a, _s, _l, outcome = run_selection(
+                        self.TEXT, params=SelectionParams(dependency_penalty=0.6), explicit=self.EXPLICIT,
+                        implementation=name)
+                    self.assertLess(outcome.rank[2], outcome.rank[1])
+        finally:
+            logger.set_backend("console")
+
+
+class ResidualTest(unittest.TestCase):
+    def test_residuals_and_representatives(self) -> None:
+        logger.set_backend("silent")
+        try:
+            text = "# A\n\nCats purr. Cats nap.\n\n# B\n\nDogs bark. Dogs run."
+            explicit = {"Cats purr.": topic_vector(0), "Cats nap.": topic_vector(0, 1, spread=0.5),
+                        "Dogs bark.": topic_vector(1), "Dogs run.": topic_vector(1, 1)}
+            for name in backends():
+                with self.subTest(implementation=name):
+                    analysis, _s, _l, outcome = run_selection(
+                        text, explicit=explicit, implementation=name, budget=BudgetSpec(min_coverage=0.3))
+                    for unit in range(4):
+                        if outcome.kept[unit]:
+                            self.assertEqual(outcome.residual[unit], 0.0)
+                            self.assertIsNone(outcome.covered_by[unit])
+                            continue
+                        block = analysis.blocks[analysis.block_of[unit]]
+                        kept_in_block = [u for u in block.unit_ids if outcome.kept[u]]
+                        if not kept_in_block:
+                            self.assertEqual(outcome.residual[unit], 1.0)
+                            self.assertIsNone(outcome.covered_by[unit])
+                        else:
+                            best = max(kept_in_block, key=lambda u: analysis.similarity(unit, u))
+                            self.assertEqual(outcome.covered_by[unit], best)
+                            self.assertAlmostEqual(outcome.residual[unit], 1 - analysis.similarity(unit, best))
+        finally:
+            logger.set_backend("console")
+
+
+class ScoringTest(unittest.TestCase):
+    TEXT = "# A\n\nAlpha 42 here. Beta Gamma words. Plain text again.\n\n# B\n\nDelta epsilon. Zeta eta."
+
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_theme_modes(self) -> None:
+        analysis = analyze_text(self.TEXT)
+        for mode, query in (("document", None), ("section", None), ("query", "alpha"), ("mixed", "alpha")):
+            for scope in ("document", "section"):
+                with self.subTest(mode=mode, scope=scope):
+                    params = SelectionParams(theme_mode=mode, mixed_centroid=scope, gamma=0.7)
+                    scores = compute_scores(analysis, params, query)
+                    self.assertEqual(scores.theme_mode, mode)
+                    self.assertEqual(len(scores.relevance), 5)
+                    self.assertAlmostEqual(statistics.fmean(scores.relevance), 0.0, places=9)
+
+    def test_rank_normalisation_and_flat_cosines(self) -> None:
+        analysis = analyze_text(self.TEXT)
+        scores = compute_scores(analysis, SelectionParams(relevance_normalization="rank"), None)
+        self.assertEqual(len(set(round(r, 9) for r in scores.relevance)), 5)
+        same = analyze_text("# A\n\nSame words. Same words.")
+        flat = compute_scores(same, SelectionParams(relevance_normalization="rank"), None)
+        self.assertEqual(flat.relevance, [0.0, 0.0])
+        flat = compute_scores(same, SelectionParams(), None)
+        self.assertEqual(flat.relevance, [0.0, 0.0])
+        single = compute_scores(analyze_text("Only one."), SelectionParams(tau=0.5), None)
+        self.assertEqual(single.relevance, [0.0])
+        self.assertEqual(single.weights, [1.0])
+
+    def test_weights_mean_one_and_drop_excluded(self) -> None:
+        text = "---\nk: v\n---\n\n" + self.TEXT
+        analysis = analyze_text(text)
+        scores = compute_scores(analysis, SelectionParams(tau=0.3), None)
+        self.assertEqual(scores.policy[0], "drop")
+        self.assertEqual(scores.weights[0], 0.0)
+        self.assertAlmostEqual(statistics.fmean(scores.weights[1:]), 1.0)
+        self.assertEqual(scores.universe, [1, 2, 3, 4, 5])
+
+    def test_lexical(self) -> None:
+        analysis = analyze_text(self.TEXT + "\n\n```\nx = 1\n```")
+        lexical = lexical_scores(analysis)
+        self.assertEqual(max(lexical), 1.0)
+        self.assertEqual(lexical[-1], 0.0)
+        self.assertGreater(lexical[0], lexical[4])
+        self.assertEqual(lexical_scores(analyze_text("Single words.")), [0.0])
+
+    def test_unit_policy(self) -> None:
+        params = SelectionParams(atomic_policies={"code": "keep"})
+        self.assertEqual(unit_policy("code", params), "keep")
+        self.assertEqual(unit_policy("sentence", params), "select")
+        self.assertEqual(unit_policy("table", SelectionParams(atomic_policies={})), "select")
+
+    def test_all_drop_document(self) -> None:
+        analysis, scores, _l, outcome = run_selection("---\nk: v\n---\n", budget=BudgetSpec(min_coverage=0.9))
+        self.assertEqual(scores.weights, [0.0])
+        self.assertEqual(outcome.coverage, 1.0)
+        self.assertFalse(outcome.kept[0])
+
+    def test_empty_document(self) -> None:
+        for budget in (BudgetSpec(min_coverage=0.5), BudgetSpec(ratio=0.5), BudgetSpec(max_tokens=3)):
+            with self.subTest(budget=budget):
+                _a, _s, _l, outcome = run_selection("", budget=budget)
+                self.assertEqual(outcome.kept, [])
+                self.assertTrue(outcome.unchanged)
+                self.assertEqual(outcome.coverage, 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

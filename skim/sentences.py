@@ -1,0 +1,124 @@
+"""Rule-based sentence splitter (standard library only).
+
+A sentence ends at ``.``, ``!``, ``?`` or ``…`` (possibly repeated and followed
+by closing quotes or brackets) when whitespace follows and the next word starts
+with an upper-case letter, a digit, or an opening quote or bracket. A period
+does not end a sentence after a configured abbreviation, after a single
+upper-case initial (``J. R. Smith``), or inside a number or a URL, since those
+contain no whitespace. ``etc.`` and ``ecc.`` end a sentence when the next word
+is capitalised.
+
+Known failure cases, all of which merge two sentences or split one in two:
+
+* a sentence that starts with a lower-case word (``iPhone sales rose.``) is
+  merged with the previous one;
+* an abbreviation missing from the list, followed by a capitalised name
+  (``Gen. Motors``), splits the sentence;
+* an initial at the end of a sentence (``... by Malcolm X. Then``) is not a
+  split point;
+* ``etc.`` followed by a proper noun splits the sentence;
+* a line break without final punctuation (a title-like line inside a
+  paragraph) is not a split point.
+"""
+from __future__ import annotations
+
+import re
+
+from skim.language import LanguageResources
+
+__all__ = ["split_sentences"]
+
+_TERMINATOR_RE = re.compile(r"(?:[.!?]+|…+)[\"'”’»)\]]*(?=\s|$)")
+_OPENERS = "\"'“‘«([¿¡"
+_TOKEN_BEFORE_RE = re.compile(r"(\S+)$")
+
+
+def split_sentences(text: str, start: int, end: int, resources: LanguageResources) -> list[tuple[int, int]]:
+    """Split ``text[start:end]`` into sentences.
+
+    Args:
+        text: The text; offsets refer to it.
+        start: First offset of the region.
+        end: Offset one past the region.
+        resources: Abbreviations of the language.
+
+    Returns:
+        ``(start, end)`` offsets of each sentence, trimmed of surrounding
+        whitespace, in order. A region holding no letter or digit yields no
+        sentence.
+    """
+    region = text[start:end]
+    boundaries: list[int] = []
+    for match in _TERMINATOR_RE.finditer(region):
+        cut = match.end()
+        nxt = _next_word_start(region, cut)
+        if nxt is None:
+            continue
+        if not _starts_sentence(region, nxt):
+            continue
+        if match.group(0).startswith(".") and not _period_ends_sentence(region, match.start(), nxt, resources):
+            continue
+        boundaries.append(cut)
+
+    pieces: list[tuple[int, int]] = []
+    previous = 0
+    for cut in boundaries + [len(region)]:
+        pieces.append((previous, cut))
+        previous = cut
+
+    sentences: list[tuple[int, int]] = []
+    for piece_start, piece_end in pieces:
+        trimmed = _trim(region, piece_start, piece_end)
+        if trimmed is None:
+            continue
+        s, e = trimmed
+        if not any(ch.isalnum() for ch in region[s:e]) and sentences:
+            sentences[-1] = (sentences[-1][0], e)
+            continue
+        sentences.append((s, e))
+    if sentences and not any(ch.isalnum() for ch in region[sentences[0][0]:sentences[0][1]]):
+        if len(sentences) > 1:
+            sentences[1] = (sentences[0][0], sentences[1][1])
+            sentences.pop(0)
+        elif not any(ch.isalnum() for ch in region):
+            return []
+    return [(start + s, start + e) for s, e in sentences]
+
+
+def _trim(region: str, start: int, end: int) -> tuple[int, int] | None:
+    while start < end and region[start].isspace():
+        start += 1
+    while end > start and region[end - 1].isspace():
+        end -= 1
+    return (start, end) if start < end else None
+
+
+def _next_word_start(region: str, pos: int) -> int | None:
+    while pos < len(region) and region[pos].isspace():
+        pos += 1
+    return pos if pos < len(region) else None
+
+
+def _starts_sentence(region: str, pos: int) -> bool:
+    ch = region[pos]
+    if ch in _OPENERS:
+        follow = pos + 1
+        while follow < len(region) and region[follow] in _OPENERS:
+            follow += 1
+        return follow < len(region) and (region[follow].isupper() or region[follow].isdigit())
+    return ch.isupper() or ch.isdigit()
+
+
+def _period_ends_sentence(region: str, period: int, nxt: int, resources: LanguageResources) -> bool:
+    match = _TOKEN_BEFORE_RE.search(region, 0, period)
+    if match is None:
+        return True
+    token = match.group(1).lstrip(_OPENERS).lower()
+    if not token:
+        return True
+    if token in resources.abbreviations:
+        return token in resources.terminal_abbreviations and region[nxt].isupper()
+    raw = match.group(1).lstrip(_OPENERS)
+    if len(raw) == 1 and raw.isalpha() and raw.isupper():
+        return False
+    return True

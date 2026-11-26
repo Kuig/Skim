@@ -1,0 +1,49 @@
+# Choosing and tuning the selection
+
+This guide shows how to get the condensation you want: which budget to use, how to focus on a topic, how to find what was lost, and what Skim cannot do.
+
+## Pick a budget
+
+Give one budget mode, or none to use the configured default (`min_coverage` 0.9).
+
+- **The text must fit a context window.** Use a ceiling: `--max-tokens 2000`, or `--ratio 0.3` for a fraction of the original. The ceiling counts kept text, headings and markers, in estimated tokens.
+- **You want to drop redundancy without losing topics, and length may vary.** Use `--min-coverage 0.85`. Skim keeps the shortest text whose weighted coverage reaches the target, so a repetitive document shrinks a lot and a dense one little. A higher target never gives a shorter text.
+- **The original already fits.** It comes back unchanged and the report says so (`drop` blocks such as front matter are still removed).
+- **The ceiling is too small.** Headings, `keep` blocks and markers alone may not fit. The error states the smallest size reachable; retry with at least that.
+
+Markers cost about 8 tokens each, so on very short documents a low ratio may be impossible.
+
+## Focus on a topic
+
+```bash
+skim condense report.md --query "security risks" --tau 0.3 --ratio 0.4
+```
+
+- `--query` alone makes the query the topic vector (`theme_mode` `query`), but with uniform weights the selection still covers everything; the query only matters once `tau` is set.
+- `--tau` sets how sharply the weights favour on-topic units: no `tau` is pure coverage, 1 is a gentle preference, 0.3 a strong one, 0.1 nearly topic-only. Selection stays diverse within the relevant part, because a unit similar to one already kept adds little.
+- `--theme-mode section` measures adherence to each unit's own section, which keeps the sentences most typical of each section; `--theme-mode mixed --gamma 0.3` blends the query with the document (or `--mixed-centroid section`) centroid.
+
+Adherence is normalised within the document (z-scores, or ranks with `--relevance-normalization rank`), so a given `tau` behaves alike across embedding models with different similarity ranges.
+
+## Shape the output
+
+- `--cost-exponent` (default 1) trades value for length: 0 ignores length, 2 strongly prefers short sentences.
+- `--dependency-penalty` (default 0.3) discourages keeping a sentence that opens with "However", "This", "Inoltre"... when the sentence before it is cut, which would leave it dangling.
+- `--lexical-weight 0.5` adds a bonus for rare terms, numbers and capitalised names, a partial remedy for embeddings' blindness to details.
+- `--policy code=keep`, `--policy table=drop`: per block kind, `keep` always keeps (and counts in the budget), `drop` always cuts, `select` lets the block compete. Atomic blocks are never split.
+
+## Find what was lost
+
+Every cut unit has a **residual**: 1 minus its similarity to the best kept unit of its section (1 when nothing in its section was kept). Every cut group reports the maximum and mean residual of its units.
+
+- An LLM using the MCP tool asks for `structured=True`, sorts groups by `residual_max`, and calls `skim_expand_groups` on the worst ones.
+- In the GUI, the residual heatmap highlights poorly represented cut text; the weighted option multiplies by the topic weight, so only losses that matter for the chosen topic stand out. In the condensed view the markers take their group's residual.
+- `skim analyze --ratio 0.4` gives the same numbers as JSON without rendering.
+
+## Known limits
+
+- **Details are not guaranteed.** A cut sentence that repeats the topic of a kept one but changes a number, a negation or an exception is considered covered. Check high-residual groups, and use the lexical bonus when figures matter.
+- **Coverage stops at section boundaries.** A sentence can only be represented by its own section, so duplicates across sections are both kept. Long sections and documents without headings are split into synthetic sections first.
+- **Token counts are estimates**: characters divided by a per-language factor, not a tokenizer count.
+- **Sentence splitting is rule-based.** It merges a sentence that starts with a lower-case word into the previous one, splits after an abbreviation missing from the list when a capitalised word follows (`Gen. Motors`), does not split after a single initial (`... Malcolm X. Then`), splits after `etc.` followed by a proper noun, and ignores line breaks without final punctuation. Lists and headings inside blockquotes are read as prose.
+- **List items** are one unit each; only items longer than `segmentation.list_item_split_tokens` are split into sentences.

@@ -1,0 +1,88 @@
+# Configuration reference
+
+Settings are read from `config.json`: the path given with `--config`, else `config.json` in the current directory, else at the project root. Every key is optional. Unknown keys are ignored with a warning; invalid values stop the program with a message. Dictionaries of named entries (`embedding.models`, `languages`, `selection.atomic_policies`) are merged over the built-in entries; `selection.budget` replaces the default as a whole. The CLI overrides any key with `--set dotted.key=value` (JSON values). MCP clients can change only selection parameters, per call.
+
+## `embedding`
+
+| Key | Default | Description |
+|---|---|---|
+| `provider` | `"ollama"` | UnifiedAiClient provider. |
+| `model` | `"bge-m3"` | Embedding model. |
+| `url` | `null` | Provider endpoint; `null` keeps the client's own setting. Registered once with the client. |
+| `timeout` | `null` | Seconds per request; `null` keeps the client's own setting. |
+| `device` | `"cpu"` | `cpu` sends `num_gpu: 0` so the model stays off the GPU; `gpu` lets Ollama decide. Ollama only. |
+| `keep_alive` | `"1m"` | How long Ollama keeps the embedding model loaded after a request. |
+| `num_thread` | `null` | CPU threads for the model; `null` lets Ollama decide. |
+| `batch_size` | `32` | Units per embedding request. |
+| `oversize_policy` | `"split"` | Unit longer than the model context: `split` embeds it in pieces and averages them (the text stays whole); `error` stops with the unit ids. |
+| `isolate_ratio` | `0.8` | Units estimated above this fraction of the context are sent alone. |
+| `cache_sidecar` | `false` | Keep embeddings in `<document>.skim-embeddings.json`, reused while text, model and prefixes are unchanged. |
+| `models` | see below | Per-model profiles. |
+
+For Ollama every request carries `truncate: false`, `keep_alive`, the model context as `num_ctx`, and `num_gpu: 0` on the `cpu` device. Other providers receive none of these options.
+
+### `embedding.models.<name>`
+
+| Key | Default | Description |
+|---|---|---|
+| `document_prefix` | `""` | Prepended to every unit before embedding. |
+| `query_prefix` | `""` | Prepended to the query. |
+| `context_tokens` | `2048` | Model context in tokens. |
+
+A model name is matched exactly, then without its `:tag`, then by the longest profile name it starts with (`embeddinggemma-2:270m` uses `embeddinggemma`). Without a match, no prefixes and a 2048-token context are assumed, with a warning in the report.
+
+| Profile | Document prefix | Query prefix | Context |
+|---|---|---|---|
+| `bge-m3` | none | none | 8192 |
+| `embeddinggemma` | `title: none \| text: ` | `task: search result \| query: ` | 2048 |
+| `nomic-embed-text` | `search_document: ` | `search_query: ` | 8192 |
+| `mxbai-embed-large` | none | `Represent this sentence for searching relevant passages: ` | 512 |
+
+## `implementation`
+
+`"auto"` (default) uses numpy when installed and pure Python otherwise; `"python"` and `"numpy"` force one, and `"numpy"` without numpy is an error. Both give the same selections; scores agree within 1e-9.
+
+## `segmentation`
+
+| Key | Default | Description |
+|---|---|---|
+| `default_language` | `"en"` | Language when detection is inconclusive; must have an entry in `languages`. |
+| `max_section_tokens` | `1200` | A section's own content above this size is split into synthetic sections. |
+| `min_section_units` | `3` | Smallest synthetic section, in units. |
+| `list_item_split_tokens` | `150` | A list item above this size is split into sentences. |
+
+## `languages.<code>`
+
+| Key | Default | Description |
+|---|---|---|
+| `token_chars` | `4.0` (`en`), `3.6` (`it`) | Characters per estimated token. |
+| `abbreviations` | built-in | Words whose final period does not end a sentence, lower case, without the period. Replaces the built-in list. |
+| `connectives` | built-in | Opening words or phrases that make a unit dependent on the previous one. Replaces the built-in list. |
+
+Built-in lists exist for `en` and `it`; another language code uses the English lists unless it provides its own.
+
+## `selection`
+
+Defaults of the selection parameters. Each can also be passed per call (CLI flags, MCP arguments, `SelectionParams`).
+
+| Key | Default | Description |
+|---|---|---|
+| `theme_mode` | `null` | `document`, `section`, `query`, `mixed`; `null` means `query` with a query, else `document`. |
+| `mixed_centroid` | `"document"` | Centroid blended with the query in `mixed` mode: `document` or `section`. |
+| `gamma` | `0.5` | Weight of the query in `mixed` mode. |
+| `tau` | `null` | Topic temperature; `null` gives uniform weights (pure coverage). |
+| `budget` | `{"min_coverage": 0.9}` | One of `ratio` (0 to 1], `max_tokens`, `min_coverage` (0 to 1]. |
+| `cost_exponent` | `1.0` | Exponent `r` of the cost in the gain/cost ratio; 0 ignores length. |
+| `dependency_penalty` | `0.3` | Factor `p` removed from the gain of a dependent unit whose predecessor is cut. |
+| `lexical_weight` | `0.0` | Weight of the bonus for rare terms, numbers and capitalised words. |
+| `relevance_normalization` | `"zscore"` | `zscore` or `rank`. |
+| `atomic_policies` | see below | `keep`, `drop` or `select` per atomic block kind. |
+
+Default policies: `code`, `table`, `math` and `html` are `select`; `image` is `keep`; `front_matter` is `drop`.
+
+## `state`
+
+| Key | Default | Description |
+|---|---|---|
+| `sidecar` | `false` | Also save each result to `<document>.skim-<result_id>.json` so it can be expanded after a restart (MCP `skim_expand_groups` with `path`). |
+| `max_results` | `64` | Results kept in memory for `expand`. |

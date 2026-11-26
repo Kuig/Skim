@@ -1,0 +1,63 @@
+# Architecture
+
+## Bird's eye view
+
+Skim takes a document and returns a shorter one made only of passages of the original, in the original order, with every cut replaced by an expandable marker. The question it answers is "which sentences can go with the least loss of what the document (or a query) is about?", and it answers it with embeddings alone: no generative model ever runs.
+
+Selection maximises a weighted facility-location coverage,
+
+    F(S) = sum_i w(i) * max_{j in S} sim(i, j)
+
+where `S` is the set of kept units, `sim` the cosine similarity of their embeddings clipped to `[0, 1]`, and `w(i)` a topic weight. Every cut unit should be represented by a kept one; the weight says how much that matters. Uniform weights give pure coverage, weights concentrated on a topic give topical condensation that is still diverse within the topic.
+
+The work is split in two phases with very different costs. The **analysis** parses the text and embeds every unit (seconds to minutes on CPU). The **selection** scores, chooses and renders (milliseconds to about a second) and can be repeated with any parameters on the same analysis.
+
+## Codemap
+
+`skim.markdown_parser` reads Markdown (or plain text) block by block and produces a `ParsedDocument`: sections from headings, paragraphs, and **units** (sentences of prose, list items, and indivisible atomic blocks: code, tables, display math, HTML, images, front matter). Its output is a **tiling**: every character of the input belongs to exactly one `Span` (heading, unit or glue), and glue is everything structural between units (blank lines, bullets, quote prefixes, thematic breaks, link definitions). Units are found on a working copy where bullets and quote prefixes are blanked with spaces, so offsets never shift. `skim.sentences` splits prose with regular expressions and per-language abbreviations from `skim.language`, which also detects the language from stopword counts and lists the connectives that make a unit dependent on its predecessor.
+
+`skim.embedding` turns unit texts into vectors through UnifiedAiClient. It writes the model's document and query prefixes, sends one `get_embeddings()` call per batch with per-call options (device, `keep_alive`, context size, `truncate: False`), isolates units close to the context limit, and when a batch overflows retries its inputs one by one to find the culprit, which it either reports or embeds in pieces and averages. It also owns the optional sidecar cache of embeddings.
+
+`skim.analysis` runs the expensive phase: parse, embed, normalise, call `skim.segmentation` to carve synthetic sections out of documents without headings or out of oversized sections (TextTiling-style valleys of similarity between consecutive units), and build one **coverage block** per leaf section with its pairwise similarity matrix. `AnalysisData` is the reusable result; it also embeds and caches query vectors on demand.
+
+`skim.vector_ops` holds the two interchangeable backends, pure Python and numpy, for the handful of operations the other modules need (normalisation, block similarities, centroids, the vectorised marginal gains of a block and the cover update).
+
+`skim.scoring` computes, for one set of parameters, the topic vector of each unit (document or section centroid, query, or a blend), the normalised adherence, the weights `exp(rel/tau)`, the lexical bonus and the dependency links.
+
+`skim.layout` knows the geometry of cut groups: which units form a group, where its hidden slice starts and ends, what its marker says, and the exact rendered length of any selection. `skim.selection` runs the greedy over that model: the ratio of weighted gain to cost in estimated tokens (markers included), lazy re-evaluation of only what each choice changes, the three budget modes, the single-unit comparison of Lin and Bilmes, the full greedy order that yields every unit's rank and scores, and the residuals.
+
+`skim.rendering` turns kept units into `CutGroup` records and renders text with any subset of groups expanded; `skim.store` keeps results in memory (and optionally next to the document) for `expand`. `skim.api` ties everything into `condense`, `analyze` and `expand`, assembling the JSON-serialisable result types of `skim.models`.
+
+The interfaces sit on top: `skim.__main__` (argparse CLI, which also launches the MCP server and the GUI), `skim.mcp_tools` (the three MCP tools), and `skim.gui` (Streamlit app, a pure view model, one custom component for the document pane, and a file picker run in a child process).
+
+## Invariants
+
+- **Extractive output.** Rendered text is original slices plus markers, nothing else. The only text written after a marker is a copy of original glue (a blank line, a bullet or a quote prefix) when a group would otherwise swallow a paragraph break. Units are never edited.
+- **Exact reversibility.** Expanding every group gives the original back character for character. No whitespace is normalised, line endings included.
+- **The ceiling holds.** With `ratio` or `max_tokens`, the estimated tokens of the rendered text never exceed the budget. Selection tracks the rendered length exactly, counting marker ids at their largest possible width.
+- **Coverage stays local.** A unit can only be represented by units of its own leaf section. Adherence may still refer to the whole document or a query.
+- **Selection never embeds.** Everything after `prepare_analysis()` reuses its vectors; only a query not seen before costs one embedding.
+- **Same choices on both backends.** Every comparison that decides an outcome is rounded to a fixed number of decimals, and ties go to the earliest unit.
+- **One renderer.** The CLI, MCP and GUI render from `CutGroup` records and the original text; none of them selects anything.
+- **The core never imports the interfaces.** No core module imports `mcp`, `streamlit` or `skim.gui`. numpy is optional and imported only by `skim.vector_ops`.
+- **Embedding options travel per call.** Skim never registers model options provider-wide, so a chat model used by the same process keeps its own settings.
+
+## Boundaries
+
+Between parsing and embedding sits the unit's `embed_text`: a cleaned copy (inline Markdown stripped, bullets and prefixes gone) used only to compute the vector. Output is always built from offsets into the original, never from `embed_text`.
+
+Between analysis and selection sits `AnalysisData`. It is the only thing the selection needs, which is why the GUI and the MCP server can cache it and rerun selections freely.
+
+Between selection and rendering sits the kept mask. `Layout` computes from it both the cost the greedy optimises and the groups the renderer prints, so the cost model and the output cannot disagree.
+
+Between Skim and UnifiedAiClient sits `EmbeddingClient`, a two-method protocol. The tests replace it with a deterministic fake that also reproduces the client's context-overflow error.
+
+## Cross-cutting concerns
+
+**Token estimates.** One estimator, characters divided by a per-language factor and rounded up, serves for unit sizes, budgets, marker labels and reports. It is approximate by design and says so in every report.
+
+**Determinism.** Same text, parameters and embeddings give the same result, `result_id` included: the id is a hash of the analysis, the effective parameters, the query and the backend.
+
+**Errors.** The core raises typed exceptions (`ParameterError`, `BudgetTooSmallError` with the smallest reachable size, `EmbeddingContextError`, `UnknownResultError`, `ConfigurationError`). The CLI turns them into a message and exit code 1, the MCP tools into `ToolError`, the GUI into an error box.
+
+**Logging.** Messages go through the project's multi-backend logger. The CLI sends them to standard error whenever the condensed text goes to standard output, the MCP server always does, and the GUI shows them in the page.

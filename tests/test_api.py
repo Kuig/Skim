@@ -1,0 +1,474 @@
+from __future__ import annotations
+
+import json
+import math
+import random
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+from skim import logger
+from skim.api import AnalysisCache, analyze, build_params, condense, expand, load_source, render_partial
+from skim.errors import BudgetTooSmallError, ParameterError, UnknownResultError
+from skim.models import BudgetSpec, SelectionParams
+from skim.rendering import render
+from skim.store import ResultStore, StoredResult, sidecar_path_for
+
+from fake_embedder import FakeEmbeddingClient
+from support import backends, make_settings, topic_vector
+
+MARKER_RE = re.compile(r"[\[⟦⟪]…#(\d+) · [^\]⟧⟫]* · ~\d+ tok[\]⟧⟫]")
+
+DOC = """# Overview
+
+Embeddings map text to vectors of numbers. Similar texts get similar vectors in that space. However, numbers are hard to capture for them. A model reads the text once and returns one vector. Distances between vectors measure how related two passages are. Search engines rank documents by such distances.
+
+## Details
+
+- First detail about vectors and their dimensions.
+- Second detail about cosine similarity between vectors.
+- Third detail about clustering similar passages together.
+- Fourth detail about the cost of computing embeddings.
+
+| a | b |
+|---|---|
+| 1 | 2 |
+
+```python
+print("hello")
+```
+
+> A quoted remark about models and their limits. Another remark follows the first one. A third remark closes the quote.
+
+## Ending
+
+Final thoughts on embeddings and their uses. They are useful for many retrieval tasks. They are cheap to compute on a CPU. Coverage of a document can be measured with them. Redundant sentences can be dropped safely. Rare details may still be lost.
+"""
+
+
+def generated_document(seed: int) -> str:
+    rng = random.Random(seed)
+    words = ["alpha", "beta", "gamma", "delta", "vector", "model", "token", "budget", "cover", "topic",
+             "marker", "section", "graph", "noise", "signal"]
+
+    def sentence() -> str:
+        body = " ".join(rng.choice(words) for _ in range(rng.randint(3, 12)))
+        return body[0].upper() + body[1:] + rng.choice([".", ".", ".", "!", "?"])
+
+    parts: list[str] = []
+    if rng.random() < 0.3:
+        parts.append("---\ntitle: generated\n---")
+    for _ in range(rng.randint(1, 4)):
+        if rng.random() < 0.8:
+            parts.append("#" * rng.randint(1, 3) + " " + sentence().rstrip(".!?"))
+        for _ in range(rng.randint(1, 4)):
+            choice = rng.random()
+            if choice < 0.55:
+                parts.append(" ".join(sentence() for _ in range(rng.randint(1, 5))))
+            elif choice < 0.7:
+                parts.append("\n".join(f"- {sentence()}" for _ in range(rng.randint(1, 4))))
+            elif choice < 0.8:
+                parts.append("> " + " ".join(sentence() for _ in range(rng.randint(1, 3))))
+            elif choice < 0.87:
+                parts.append("```\ncode line\nother line\n```")
+            elif choice < 0.94:
+                parts.append("| x | y |\n|---|---|\n| 1 | 2 |")
+            else:
+                parts.append("Ellipsis [...] stays " + sentence())
+    return "\n\n".join(parts) + "\n"
+
+
+class ApiTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+        self.store = ResultStore()
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def run_condense(self, text: str = DOC, implementation: str = "python", client=None, settings=None, **kwargs):
+        settings = settings or make_settings(implementation)
+        return condense(text, settings=settings, client=client or FakeEmbeddingClient(), store=self.store, **kwargs)
+
+    def assert_extractive(self, text: str, result) -> None:
+        rebuilt = []
+        position = 0
+        for group in result.groups:
+            self.assertGreaterEqual(group.start, position)
+            rebuilt.append(text[position:group.start])
+            rebuilt.append(group.marker + group.tail)
+            if group.tail:
+                self.assertIn(group.tail, text[group.start:group.end])
+            position = group.end
+        rebuilt.append(text[position:])
+        self.assertEqual("".join(rebuilt), result.text)
+        self.assertEqual(render(text, result.groups, {g.id for g in result.groups}), text)
+        self.assertEqual(self.store.render_partial(result.result_id, [g.id for g in result.groups]), text)
+        markers = [int(m.group(1)) for m in MARKER_RE.finditer(result.text)]
+        self.assertEqual(markers, [g.id for g in result.groups])
+
+
+class ExtractiveInvariantTest(ApiTestCase):
+    def test_generated_documents(self) -> None:
+        budgets = [BudgetSpec(ratio=0.3), BudgetSpec(ratio=0.6), BudgetSpec(min_coverage=0.5),
+                   BudgetSpec(min_coverage=0.95), BudgetSpec(max_tokens=120)]
+        for seed in range(25):
+            text = generated_document(seed)
+            for k, budget in enumerate(budgets):
+                params = SelectionParams(budget=budget, tau=[None, 0.5][k % 2], dependency_penalty=0.4,
+                                         lexical_weight=0.3 * (k % 2), cost_exponent=[1.0, 0.5, 2.0][k % 3])
+                with self.subTest(seed=seed, budget=budget):
+                    try:
+                        result = self.run_condense(text, params=params)
+                    except BudgetTooSmallError as exc:
+                        self.assertGreater(exc.min_tokens, budget.max_tokens or 0)
+                        continue
+                    self.assert_extractive(text, result)
+                    estimated = result.report.result_tokens
+                    self.assertEqual(estimated, math.ceil(len(result.text) / 4.0))
+                    if result.report.budget_tokens is not None:
+                        self.assertLessEqual(estimated, result.report.budget_tokens)
+                    if budget.min_coverage is not None:
+                        self.assertGreaterEqual(result.report.coverage, budget.min_coverage - 1e-9)
+
+    def test_headings_always_present(self) -> None:
+        result = self.run_condense(params=SelectionParams(budget=BudgetSpec(ratio=0.4)))
+        for heading in ("# Overview", "## Details", "## Ending"):
+            self.assertIn(heading, result.text)
+
+
+class MarkerTest(ApiTestCase):
+    def test_section_cut_whole_shows_heading_and_marker(self) -> None:
+        noise_one = "Beta noise that goes on for quite a while without saying much at all."
+        noise_two = "Beta more noise that also goes on for a while and adds nothing new."
+        text = f"# Keep\n\nImportant alpha content here. More alpha here.\n\n# Drop\n\n{noise_one} {noise_two}"
+        explicit = {"Important alpha content here.": topic_vector(0), "More alpha here.": topic_vector(0, 1),
+                    noise_one: topic_vector(1), noise_two: topic_vector(1, 1),
+                    "alpha": topic_vector(0)}
+        params = SelectionParams(tau=0.05, budget=BudgetSpec(min_coverage=0.6))
+        result = self.run_condense(text, client=FakeEmbeddingClient(explicit=explicit), params=params, query="alpha")
+        section_groups = [g for g in result.groups if g.level == "section"]
+        self.assertEqual(len(section_groups), 1)
+        self.assertIn("# Drop\n\n[…#", result.text)
+        self.assertIn("section · 2 sentences", section_groups[0].marker)
+        self.assertEqual(result.groups[-1].residual_max, 1.0)
+
+    def test_levels_and_contiguous_groups(self) -> None:
+        text = ("# T\n\nA one here. B two here. C three here.\n\nD four here. E five here.\n\n"
+                "- item one\n- item two\n- item three\n\n```\ncode\n```\n\nF six here.")
+        sentences = ["A one here.", "B two here.", "C three here.", "D four here.", "E five here.",
+                     "item one", "item two", "item three", "code", "F six here."]
+        explicit = {s: topic_vector(k % 8) for k, s in enumerate(sentences)}
+        from skim.api import _layout
+        from skim.rendering import build_groups
+        from support import analyze_text
+
+        analysis = analyze_text(text, client=FakeEmbeddingClient(explicit=explicit))
+        layout = _layout(analysis)
+        kept = [True, False, True, False, True, True, False, False, False, True]
+        groups = build_groups(layout, kept, [0.5] * 10)
+        rendered = render(text, groups)
+        self.assertEqual([(g.unit_ids, g.level) for g in groups],
+                         [([1], "inline"), ([3], "inline"), ([6, 7, 8], "inline")])
+        self.assertIn("A one here. […#1 · 1 sentence · ~", rendered)
+        self.assertIn("- item one\n- […#3 · 2 list items, 1 code block · ~", rendered)
+        kept = [True, True, True, False, False, True, True, True, False, True]
+        groups = build_groups(layout, kept, [0.0] * 10)
+        rendered = render(text, groups)
+        self.assertEqual([g.level for g in groups], ["paragraph", "block"])
+        self.assertIn("C three here.\n\n[…#1 · 2 sentences · ~", rendered)
+        self.assertIn("[…#2 · code block · ~", rendered)
+        kept = [True, True, False, False, True, True, True, True, True, True]
+        groups = build_groups(layout, kept, [0.0] * 10)
+        rendered = render(text, groups)
+        self.assertEqual(groups[0].tail, "\n\n")
+        self.assertRegex(rendered, r"B two here\. \[…#1 · 2 sentences · ~\d+ tok\]\n\nE five here\.")
+        self.assertEqual(render(text, groups, {1}), text)
+
+    def test_ellipsis_in_original_is_not_ambiguous(self) -> None:
+        text = "# T\n\nQuoted [...] text here. Another […] one. " + " ".join(
+            f"Sentence {k} is a somewhat longer one." for k in range(8))
+        result = self.run_condense(text, params=SelectionParams(budget=BudgetSpec(ratio=0.5)))
+        self.assertEqual(result.report.marker_style, "square")
+        self.assertEqual(len(MARKER_RE.findall(result.text)), len(result.groups))
+
+    def test_marker_lookalike_switches_style(self) -> None:
+        text = "# T\n\nThis line has […#1 · 2 sentences · ~5 tok] inside. Second line here. Third line here."
+        result = self.run_condense(text, params=SelectionParams(budget=BudgetSpec(ratio=0.5)))
+        self.assertEqual(result.report.marker_style, "double")
+        self.assertTrue(all(g.marker.startswith("⟦…#") for g in result.groups))
+        self.assertTrue(any("⟦" in w for w in result.report.warnings))
+        text2 = text + " Also ⟦…#9 x⟧ here."
+        result2 = self.run_condense(text2, params=SelectionParams(budget=BudgetSpec(ratio=0.5)))
+        self.assertEqual(result2.report.marker_style, "angle")
+        text3 = text2 + " And ⟪…#1 y⟫ too."
+        result3 = self.run_condense(text3, params=SelectionParams(budget=BudgetSpec(ratio=0.5)))
+        self.assertEqual(result3.report.marker_style, "angle")
+
+
+class AtomicPolicyTest(ApiTestCase):
+    TEXT = "# T\n\nIntro sentence here. Second sentence here.\n\n```\nprint(1)\n```\n\n| a |\n|---|\n| 1 |\n\nLast sentence."
+
+    def test_keep_drop_select(self) -> None:
+        params = SelectionParams(atomic_policies={"code": "keep", "table": "drop"}, budget=BudgetSpec(min_coverage=0.5))
+        result = self.run_condense(self.TEXT, params=params)
+        code = next(u for u in result.units if u.kind == "code")
+        table = next(u for u in result.units if u.kind == "table")
+        self.assertTrue(code.kept)
+        self.assertFalse(table.kept)
+        self.assertIn("```\nprint(1)\n```", result.text)
+        table_group = next(g for g in result.groups if table.id in g.unit_ids)
+        self.assertIn("table", table_group.marker)
+        params = SelectionParams(atomic_policies={"code": "select", "table": "select"},
+                                 budget=BudgetSpec(min_coverage=1.0))
+        result = self.run_condense(self.TEXT, params=params)
+        self.assertTrue(result.report.unchanged)
+        self.assertEqual(result.text, self.TEXT)
+
+
+class EdgeCaseTest(ApiTestCase):
+    def test_unchanged_when_within_budget(self) -> None:
+        result = self.run_condense(params=SelectionParams(budget=BudgetSpec(max_tokens=100_000)))
+        self.assertTrue(result.report.unchanged)
+        self.assertEqual(result.text, DOC)
+        self.assertEqual(result.groups, [])
+        self.assertTrue(any("unchanged" in w for w in result.report.warnings))
+
+    def test_mandatory_over_ceiling(self) -> None:
+        with self.assertRaises(BudgetTooSmallError) as caught:
+            self.run_condense(params=SelectionParams(budget=BudgetSpec(max_tokens=3)))
+        result = self.run_condense(params=SelectionParams(budget=BudgetSpec(max_tokens=caught.exception.min_tokens)))
+        self.assertLessEqual(result.report.result_tokens, caught.exception.min_tokens)
+
+    def test_empty_document(self) -> None:
+        result = self.run_condense("")
+        self.assertEqual(result.text, "")
+        self.assertTrue(result.report.unchanged)
+        self.assertTrue(any("no selectable units" in w for w in result.report.warnings))
+        self.assertEqual(result.report.ratio, 1.0)
+
+    def test_parameter_errors(self) -> None:
+        with self.assertRaises(ParameterError):
+            self.run_condense(params=SelectionParams(budget=BudgetSpec(ratio=0.5, min_coverage=0.5)))
+        with self.assertRaises(ParameterError):
+            self.run_condense(params=SelectionParams(theme_mode="query"))
+        with self.assertRaises(ParameterError):
+            self.run_condense(params=SelectionParams(theme_mode="mixed"))
+        with self.assertRaises(ParameterError):
+            condense(None, settings=make_settings(), client=FakeEmbeddingClient(), store=self.store)
+
+    def test_text_file_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "notes.txt"
+            path.write_text("# not a heading\n\nPlain words here. More words there.", encoding="utf-8")
+            result = condense(path=path, settings=make_settings(), client=FakeEmbeddingClient(), store=self.store)
+            self.assertEqual(result.report.input_format, "text")
+            with self.assertRaises(FileNotFoundError):
+                load_source(path=Path(tmp) / "missing.md")
+
+
+class DeterminismTest(ApiTestCase):
+    def test_identical_runs(self) -> None:
+        params = SelectionParams(budget=BudgetSpec(ratio=0.5), tau=0.4, lexical_weight=0.2)
+        first = self.run_condense(params=params, query="vectors")
+        second = self.run_condense(params=params, query="vectors")
+        self.assertEqual(first.to_json(), second.to_json())
+        third = self.run_condense(params=SelectionParams(budget=BudgetSpec(ratio=0.6)), query="vectors")
+        self.assertNotEqual(first.result_id, third.result_id)
+
+    def test_backends_agree(self) -> None:
+        results = []
+        for name in backends():
+            for seed in range(6):
+                text = generated_document(seed)
+                params = SelectionParams(budget=BudgetSpec(ratio=0.5), tau=0.5, dependency_penalty=0.3)
+                try:
+                    results.append((name, seed, self.run_condense(text, implementation=name, params=params)))
+                except BudgetTooSmallError:
+                    continue
+        by_seed: dict[int, list] = {}
+        for name, seed, result in results:
+            by_seed.setdefault(seed, []).append(result)
+        for seed, items in by_seed.items():
+            reference = items[0]
+            for other in items[1:]:
+                with self.subTest(seed=seed):
+                    self.assertEqual(reference.text, other.text)
+                    self.assertEqual([u.kept for u in reference.units], [u.kept for u in other.units])
+                    for a, b in zip(reference.units, other.units):
+                        self.assertAlmostEqual(a.coverage, b.coverage, places=9)
+                        self.assertAlmostEqual(a.relevance, b.relevance, places=9)
+                        self.assertAlmostEqual(a.combined, b.combined, places=9)
+                        self.assertAlmostEqual(a.residual, b.residual, places=9)
+                    self.assertAlmostEqual(reference.report.coverage, other.report.coverage, places=9)
+
+
+class SeparationTest(ApiTestCase):
+    def test_parameter_changes_need_no_new_embeddings(self) -> None:
+        client = FakeEmbeddingClient()
+        cache = AnalysisCache()
+        settings = make_settings()
+        condense(DOC, settings=settings, client=client, cache=cache, store=self.store)
+        calls = client.call_count
+        variants = [
+            SelectionParams(tau=0.3),
+            SelectionParams(tau=0.3, budget=BudgetSpec(ratio=0.4)),
+            SelectionParams(dependency_penalty=0.9, budget=BudgetSpec(max_tokens=150)),
+            SelectionParams(atomic_policies={"code": "keep", "table": "drop"}),
+            SelectionParams(cost_exponent=2.0, lexical_weight=1.0, theme_mode="section"),
+        ]
+        for params in variants:
+            condense(DOC, settings=settings, client=client, cache=cache, store=self.store, params=params)
+            analyze(DOC, settings=settings, client=client, cache=cache, params=params)
+        self.assertEqual(client.call_count, calls)
+        condense(DOC, settings=settings, client=client, cache=cache, store=self.store, query="cosine")
+        self.assertEqual(client.call_count, calls + 1)
+        condense(DOC, settings=settings, client=client, cache=cache, store=self.store, query="cosine",
+                 params=SelectionParams(theme_mode="mixed", gamma=0.2))
+        self.assertEqual(client.call_count, calls + 1)
+        self.assertEqual(len(cache), 1)
+
+    def test_cache_is_bounded(self) -> None:
+        cache = AnalysisCache(max_entries=2)
+        for k in range(3):
+            condense(f"Text number {k}. More.", settings=make_settings(), client=FakeEmbeddingClient(),
+                     cache=cache, store=self.store)
+        self.assertEqual(len(cache), 2)
+
+
+class ExpandTest(ApiTestCase):
+    def test_expand_and_partial(self) -> None:
+        result = self.run_condense(params=SelectionParams(budget=BudgetSpec(ratio=0.4)))
+        self.assertGreaterEqual(len(result.groups), 2)
+        texts = expand(result.result_id, [g.id for g in result.groups], store=self.store)
+        for group in result.groups:
+            self.assertEqual(texts[group.id], DOC[group.start:group.end])
+        first = result.groups[0]
+        partial = render_partial(result.result_id, [first.id], store=self.store)
+        self.assertNotIn(first.marker, partial)
+        for group in result.groups[1:]:
+            self.assertIn(group.marker, partial)
+
+    def test_unknown_ids(self) -> None:
+        with self.assertRaises(UnknownResultError) as caught:
+            expand("deadbeef", [1], store=self.store)
+        self.assertIn("Run the condensation again", str(caught.exception))
+        result = self.run_condense(params=SelectionParams(budget=BudgetSpec(ratio=0.4)))
+        with self.assertRaises(UnknownResultError):
+            expand(result.result_id, [999], store=self.store)
+        with self.assertRaises(UnknownResultError):
+            render_partial(result.result_id, [999], store=self.store)
+
+    def test_default_store(self) -> None:
+        result = condense(DOC, settings=make_settings(), client=FakeEmbeddingClient(),
+                          params=SelectionParams(budget=BudgetSpec(ratio=0.4)))
+        self.assertEqual(expand(result.result_id, [1])[1], DOC[result.groups[0].start:result.groups[0].end])
+        self.assertIn(result.groups[1].marker, render_partial(result.result_id, [1]))
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+        logger.set_backend("console")
+
+    def test_lru_eviction(self) -> None:
+        store = ResultStore(max_results=2)
+        for k in range(3):
+            store.put(StoredResult(f"{k:08x}", "text"))
+        self.assertEqual(len(store), 2)
+        with self.assertRaises(UnknownResultError):
+            store.get("00000000")
+
+    def test_sidecar_round_trip(self) -> None:
+        doc = self.dir / "doc.md"
+        doc.write_text(DOC, encoding="utf-8")
+        settings = make_settings(state={"sidecar": True})
+        result = condense(path=doc, settings=settings, client=FakeEmbeddingClient(), store=ResultStore(),
+                          params=SelectionParams(budget=BudgetSpec(ratio=0.4)))
+        sidecar = sidecar_path_for(doc, result.result_id)
+        self.assertTrue(sidecar.is_file())
+        fresh = ResultStore()
+        texts = fresh.expand(result.result_id, [1], path=doc)
+        self.assertEqual(texts[1], DOC[result.groups[0].start:result.groups[0].end])
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+        data["future_key"] = 1
+        data["groups"][0]["future_field"] = 2
+        sidecar.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(StoredResult.load(sidecar).groups[0].id, 1)
+        with self.assertRaises(UnknownResultError):
+            ResultStore().get("not-an-id", path=doc)
+        with self.assertRaises(UnknownResultError):
+            ResultStore().get("0123456789abcdef", path=doc)
+
+
+class AnalyzeTest(ApiTestCase):
+    def test_scores_without_cuts(self) -> None:
+        analysis_result = analyze(DOC, settings=make_settings(), client=FakeEmbeddingClient())
+        self.assertFalse(analysis_result.has_selection)
+        self.assertTrue(all(u.kept and u.residual == 0 for u in analysis_result.units))
+        self.assertEqual(analysis_result.groups, [])
+        self.assertEqual(analysis_result.report.budget_mode, "none")
+        self.assertEqual(analysis_result.report.result_tokens, analysis_result.report.original_tokens)
+        json.loads(analysis_result.to_json())
+
+    def test_consistent_with_condense(self) -> None:
+        for name in backends():
+            for budget in (BudgetSpec(ratio=0.5), BudgetSpec(min_coverage=0.8)):
+                with self.subTest(implementation=name, budget=budget):
+                    params = SelectionParams(tau=0.5, budget=budget)
+                    settings = make_settings(name)
+                    condensed = condense(DOC, settings=settings, client=FakeEmbeddingClient(), params=params,
+                                         store=self.store, query="similarity")
+                    plain = analyze(DOC, settings=settings, client=FakeEmbeddingClient(), params=params,
+                                    query="similarity")
+                    hypothetical = analyze(DOC, settings=settings, client=FakeEmbeddingClient(), params=params,
+                                           query="similarity", budget=budget)
+                    self.assertTrue(hypothetical.has_selection)
+                    for c, p, h in zip(condensed.units, plain.units, hypothetical.units):
+                        self.assertEqual((c.coverage, c.relevance, c.combined, c.rank),
+                                         (p.coverage, p.relevance, p.combined, p.rank))
+                        self.assertEqual((c.kept, c.residual, c.covered_by, c.group_id),
+                                         (h.kept, h.residual, h.covered_by, h.group_id))
+                    self.assertEqual(condensed.groups, hypothetical.groups)
+                    self.assertEqual(condensed.report.result_tokens, hypothetical.report.result_tokens)
+
+
+class ResidualGroupTest(ApiTestCase):
+    def test_group_statistics(self) -> None:
+        result = self.run_condense(params=SelectionParams(budget=BudgetSpec(ratio=0.4)))
+        by_id = {u.id: u for u in result.units}
+        for group in result.groups:
+            values = [by_id[u].residual for u in group.unit_ids]
+            self.assertAlmostEqual(group.residual_max, max(values))
+            self.assertAlmostEqual(group.residual_mean, sum(values) / len(values))
+            for unit_id in group.unit_ids:
+                self.assertEqual(by_id[unit_id].group_id, group.id)
+                self.assertFalse(by_id[unit_id].kept)
+        for unit in result.units:
+            if unit.kept:
+                self.assertEqual(unit.residual, 0.0)
+                self.assertIsNone(unit.group_id)
+
+
+class BuildParamsTest(unittest.TestCase):
+    def test_overrides(self) -> None:
+        settings = make_settings(selection={"tau": 0.7, "atomic_policies": {"code": "keep"}})
+        params = build_params(settings, gamma=0.2, ratio=0.3, atomic_policies={"table": "drop"})
+        self.assertEqual(params.tau, 0.7)
+        self.assertEqual(params.gamma, 0.2)
+        self.assertEqual(params.budget, BudgetSpec(ratio=0.3))
+        self.assertEqual(params.atomic_policies["code"], "keep")
+        self.assertEqual(params.atomic_policies["table"], "drop")
+        self.assertEqual(settings.selection.atomic_policies.get("table"), "select")
+        self.assertEqual(build_params(settings).budget, BudgetSpec(min_coverage=0.9))
+        self.assertEqual(build_params().budget, BudgetSpec(min_coverage=0.9))
+
+
+if __name__ == "__main__":
+    unittest.main()

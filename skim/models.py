@@ -98,8 +98,9 @@ class Section:
         synthetic: True when the section was created by semantic segmentation
             rather than by a heading. Synthetic sections leave no trace in the
             rendered text.
-        heading_start: Offset of the heading line, ``None`` without heading.
-        heading_end: Offset one past the heading (newline included).
+        heading_start: Offset of the heading, ``None`` without heading.
+        heading_end: Offset one past the heading text (a setext heading
+            includes its underline; the final newline is excluded).
         children: Identifiers of the child sections, in document order.
     """
 
@@ -450,6 +451,9 @@ class CutGroup:
         residual_max: Largest residual of the group's units.
         residual_mean: Mean residual of the group's units.
         marker: The marker text as rendered.
+        tail: Original text written right after the marker to keep a
+            paragraph break the group would otherwise swallow; usually empty.
+            The rendered replacement of the group is ``marker + tail``.
     """
 
     id: int
@@ -461,6 +465,7 @@ class CutGroup:
     residual_max: float
     residual_mean: float
     marker: str
+    tail: str = ""
 
 
 @dataclass

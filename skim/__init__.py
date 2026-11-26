@@ -14,6 +14,8 @@ if sys.stdout and sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8"
 if sys.stderr and sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
     sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace", line_buffering=True)
 
+from skim.analysis import AnalysisData, prepare_analysis
+from skim.api import AnalysisCache, analyze, build_params, condense, expand, render_partial
 from skim.errors import (
     BackendUnavailableError,
     BudgetTooSmallError,
@@ -35,8 +37,18 @@ from skim.models import (
     UnitRecord,
 )
 from skim.settings import SkimSettings
+from skim.store import ResultStore
 
 __all__ = [
+    "condense",
+    "analyze",
+    "expand",
+    "render_partial",
+    "prepare_analysis",
+    "build_params",
+    "AnalysisCache",
+    "AnalysisData",
+    "ResultStore",
     "SkimSettings",
     "SelectionParams",
     "BudgetSpec",

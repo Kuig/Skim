@@ -1,0 +1,245 @@
+from __future__ import annotations
+
+import json
+import math
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from skim import logger
+from skim.embedding import Embedder, EmbeddingCacheFile, UacEmbeddingClient, cache_path_for
+from skim.errors import EmbeddingContextError, ParameterError, SkimError
+from skim.settings import EmbeddingSettings
+from skim.tokens import TokenEstimator
+
+from fake_embedder import FakeEmbeddingClient
+
+EST = TokenEstimator(4.0)
+GEMMA_DOC = "title: none | text: "
+GEMMA_QUERY = "task: search result | query: "
+
+
+def make(client: FakeEmbeddingClient | None = None, **overrides: object) -> tuple[Embedder, FakeEmbeddingClient]:
+    client = client or FakeEmbeddingClient(prefixes=(GEMMA_DOC, GEMMA_QUERY))
+    settings = EmbeddingSettings(**overrides)
+    return Embedder(settings, client), client
+
+
+class OptionsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_cpu_options_on_every_call(self) -> None:
+        embedder, client = make(keep_alive="30s", batch_size=2)
+        embedder.embed_units(["a b", "c d", "e f"], EST)
+        embedder.embed_query("q", EST)
+        self.assertEqual(client.call_count, 3)
+        for _kind, _texts, options in client.calls:
+            self.assertEqual(options, {"truncate": False, "keep_alive": "30s", "context_size": 8192, "num_gpu": 0})
+
+    def test_gpu_and_threads(self) -> None:
+        embedder, _client = make(device="gpu", num_thread=4)
+        options = embedder.request_options()
+        self.assertNotIn("num_gpu", options)
+        self.assertEqual(options["num_thread"], 4)
+        self.assertEqual(embedder.device, "gpu")
+
+    def test_other_provider_gets_no_model_options(self) -> None:
+        embedder, client = make(provider="openai", model="text-embedding-3-small")
+        embedder.embed_units(["x"], EST)
+        self.assertEqual(client.calls[0][2], {})
+        self.assertEqual(embedder.device, "n/a")
+        self.assertFalse(embedder.profile_found)
+
+
+class PrefixTest(unittest.TestCase):
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_document_and_query_prefixes(self) -> None:
+        embedder, client = make(model="embeddinggemma-2:270m")
+        embedder.embed_units(["unit text"], EST)
+        embedder.embed_query("the query", EST)
+        self.assertEqual(client.calls[0], ("batch", [GEMMA_DOC + "unit text"], client.calls[0][2]))
+        self.assertEqual(client.calls[1][0:2], ("one", [GEMMA_QUERY + "the query"]))
+
+    def test_no_prefix_for_bge(self) -> None:
+        embedder, client = make()
+        embedder.embed_units(["unit"], EST)
+        self.assertEqual(client.texts_sent(), ["unit"])
+
+
+class BatchingTest(unittest.TestCase):
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_one_call_per_batch_in_order(self) -> None:
+        embedder, client = make(batch_size=4)
+        texts = [f"text number {i}" for i in range(10)]
+        outcome = embedder.embed_units(texts, EST)
+        self.assertEqual([len(t) for _k, t, _o in client.calls], [4, 4, 2])
+        self.assertEqual(outcome.vectors, [client.vector(t) for t in texts])
+        self.assertEqual(outcome.warnings, [])
+
+    def test_long_units_are_isolated(self) -> None:
+        long_text = "word " * 400
+        from skim.settings import ModelProfile
+
+        embedder, client = make(batch_size=8, model="tiny", models={"tiny": ModelProfile(context_tokens=100)})
+        embedder.embed_units(["short one", long_text, "short two"], EST)
+        self.assertEqual([t for _k, t, _o in client.calls], [["short one", "short two"], [long_text]])
+
+    def test_empty_input(self) -> None:
+        embedder, client = make()
+        self.assertEqual(embedder.embed_units([], EST).vectors, [])
+        self.assertEqual(client.call_count, 0)
+
+
+class ContextOverflowTest(unittest.TestCase):
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+        self.texts = [f"sentence {i} " + ("long " * 40 if i == 5 else "short") for i in range(10)]
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_culprit_found_and_split_without_resending_good_batches(self) -> None:
+        client = FakeEmbeddingClient(max_chars=120)
+        embedder, _ = make(client, batch_size=4)
+        outcome = embedder.embed_units(self.texts, EST, ids=list(range(100, 110)))
+        sent = client.texts_sent()
+        for i in (0, 1, 2, 3, 8, 9):
+            self.assertEqual(sent.count(self.texts[i]), 1, f"text {i} was requested again")
+        for i in (4, 6, 7):
+            self.assertEqual(sent.count(self.texts[i]), 2)
+        self.assertEqual(outcome.split_positions, [5])
+        self.assertEqual(len(outcome.warnings), 1)
+        self.assertIn("Unit 105", outcome.warnings[0])
+        self.assertAlmostEqual(math.sqrt(sum(x * x for x in outcome.vectors[5])), 1.0)
+        pieces = [t for t in sent if t != self.texts[5] and t in self.texts[5]]
+        self.assertGreaterEqual(len(pieces), 2)
+        self.assertGreaterEqual(len([t for t in pieces if len(t) <= 120]), 2)
+
+    def test_error_policy(self) -> None:
+        client = FakeEmbeddingClient(max_chars=120)
+        embedder, _ = make(client, batch_size=4, oversize_policy="error")
+        with self.assertRaises(EmbeddingContextError) as caught:
+            embedder.embed_units(self.texts, EST, ids=list(range(100, 110)))
+        self.assertEqual(caught.exception.unit_ids, [105])
+
+    def test_piece_that_cannot_shrink(self) -> None:
+        client = FakeEmbeddingClient(max_chars=5)
+        embedder, _ = make(client)
+        with self.assertRaises(EmbeddingContextError):
+            embedder.embed_units(["a moderately long sentence that never fits"], EST)
+
+    def test_query_overflow(self) -> None:
+        client = FakeEmbeddingClient(max_chars=60)
+        embedder, _ = make(client)
+        vector = embedder.embed_query("a query that is definitely longer than sixty characters in total", EST)
+        self.assertAlmostEqual(math.sqrt(sum(x * x for x in vector)), 1.0)
+        embedder_err, _ = make(FakeEmbeddingClient(max_chars=60), oversize_policy="error")
+        with self.assertRaises(ParameterError):
+            embedder_err.embed_query("a query that is definitely longer than sixty characters in total", EST)
+        embedder_tiny, _ = make(FakeEmbeddingClient(max_chars=3))
+        with self.assertRaises(ParameterError):
+            embedder_tiny.embed_query("a query that is definitely longer than sixty characters", EST)
+
+
+class MalformedClientTest(unittest.TestCase):
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_wrong_count_empty_and_mixed_dimensions(self) -> None:
+        client = FakeEmbeddingClient()
+        embedder, _ = make(client)
+        with mock.patch.object(client, "embed_batch", return_value=[[1.0]]):
+            with self.assertRaises(SkimError):
+                embedder.embed_units(["a", "b"], EST)
+        with mock.patch.object(client, "embed_batch", return_value=[[]]):
+            with self.assertRaises(SkimError):
+                embedder.embed_units(["a"], EST)
+        with mock.patch.object(client, "embed_batch", return_value=[[1.0], [1.0, 2.0]]):
+            with self.assertRaises(SkimError):
+                embedder.embed_units(["a", "b"], EST)
+
+    def test_single_retry_wrong_count(self) -> None:
+        client = FakeEmbeddingClient(max_chars=10)
+        embedder, _ = make(client)
+        original = client.embed_batch
+
+        def flaky(texts: list[str], options: dict) -> list[list[float]]:
+            if len(texts) == 1:
+                return []
+            return original(texts, options)
+
+        with mock.patch.object(client, "embed_batch", side_effect=flaky):
+            with self.assertRaises(SkimError):
+                embedder.embed_units(["short", "much longer text"], EST)
+
+
+class CacheTest(unittest.TestCase):
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+        logger.set_backend("console")
+
+    def test_path_and_round_trip(self) -> None:
+        path = cache_path_for(self.dir / "doc.md")
+        self.assertEqual(path.name, "doc.md.skim-embeddings.json")
+        EmbeddingCacheFile(key="k", model="m", vectors=[[1.0, 2.0]], warnings=["w"]).save(path)
+        loaded = EmbeddingCacheFile.load(path)
+        self.assertEqual(loaded, EmbeddingCacheFile(key="k", model="m", vectors=[[1.0, 2.0]], warnings=["w"]))
+
+    def test_missing_corrupt_and_unknown(self) -> None:
+        path = self.dir / "c.json"
+        self.assertIsNone(EmbeddingCacheFile.load(path))
+        path.write_text("{oops", encoding="utf-8")
+        self.assertIsNone(EmbeddingCacheFile.load(path))
+        path.write_text("[]", encoding="utf-8")
+        self.assertIsNone(EmbeddingCacheFile.load(path))
+        path.write_text(json.dumps({"key": "x", "extra": 1}), encoding="utf-8")
+        self.assertEqual(EmbeddingCacheFile.load(path).key, "x")
+
+    def test_key_changes_with_text_model_and_prefix(self) -> None:
+        base, _ = make()
+        key = base.cache_key(["a", "b"])
+        self.assertEqual(key, make()[0].cache_key(["a", "b"]))
+        self.assertNotEqual(key, base.cache_key(["a", "c"]))
+        self.assertNotEqual(key, make(model="other")[0].cache_key(["a", "b"]))
+        gemma, _ = make(model="embeddinggemma")
+        changed, _ = make(model="embeddinggemma")
+        changed.profile = type(changed.profile)(document_prefix="x: ", context_tokens=2048)
+        self.assertNotEqual(gemma.cache_key(["a"]), changed.cache_key(["a"]))
+
+
+class UacClientTest(unittest.TestCase):
+    def test_delegates_to_library(self) -> None:
+        client = UacEmbeddingClient("ollama", "bge-m3")
+        with mock.patch("unified_ai_client.get_embeddings", return_value=[[1.0]]) as batch, \
+                mock.patch("unified_ai_client.get_embedding", return_value=[2.0]) as one:
+            self.assertEqual(client.embed_batch(["a"], {"truncate": False}), [[1.0]])
+            self.assertEqual(client.embed_one("q", {}), [2.0])
+        batch.assert_called_once_with("ollama", "bge-m3", ["a"], extra_options={"truncate": False})
+        one.assert_called_once_with("ollama", "bge-m3", "q", extra_options=None)
+
+
+if __name__ == "__main__":
+    unittest.main()

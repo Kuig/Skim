@@ -1,0 +1,167 @@
+"""Retention of results so that their cut groups can be expanded later.
+
+Results live in memory for the life of the process (the MCP server or a GUI
+session), the oldest dropped first beyond ``state.max_results``. Optionally a
+result is also saved next to its input document as
+``<name>.skim-<result_id>.json``, holding the original text and the groups,
+so it survives a restart; it is found again when the document path is given
+with the result id.
+"""
+from __future__ import annotations
+
+import json
+import re
+from collections import OrderedDict
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from skim.errors import UnknownResultError
+from skim.logger import log_save, log_warning
+from skim.models import CutGroup
+from skim.rendering import group_text, render
+
+__all__ = ["StoredResult", "ResultStore", "sidecar_path_for"]
+
+_RESULT_ID_RE = re.compile(r"^[0-9a-f]{8,64}$")
+
+
+def sidecar_path_for(document: str | Path, result_id: str) -> Path:
+    """Sidecar file of a result: ``<name>.skim-<result_id>.json`` next to the document."""
+    path = Path(document)
+    return path.with_name(f"{path.name}.skim-{result_id}.json")
+
+
+@dataclass
+class StoredResult:
+    """What ``expand`` needs: the original text and the cut groups.
+
+    Attributes:
+        result_id: Identifier of the result.
+        text: The original text.
+        groups: Cut groups in document order.
+        source_path: Input document, if the text came from a file.
+    """
+
+    result_id: str
+    text: str
+    groups: list[CutGroup] = field(default_factory=list)
+    source_path: str | None = None
+
+    def group(self, group_id: int) -> CutGroup:
+        """Return a group by id.
+
+        Raises:
+            UnknownResultError: No such group in this result.
+        """
+        for group in self.groups:
+            if group.id == group_id:
+                return group
+        known = ", ".join(str(g.id) for g in self.groups) or "none"
+        raise UnknownResultError(f"Result {self.result_id} has no cut group #{group_id} (groups: {known}).")
+
+    @classmethod
+    def load(cls, path: str | Path) -> StoredResult:
+        """Load a result sidecar, ignoring keys this version does not know.
+
+        Args:
+            path: Path of the sidecar.
+
+        Returns:
+            The stored result.
+        """
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        unknown = sorted(set(data) - set(known))
+        if unknown:
+            log_warning(f"Ignoring unknown keys in {path}: {', '.join(unknown)}")
+        group_fields = CutGroup.__dataclass_fields__
+        known["groups"] = [CutGroup(**{k: v for k, v in g.items() if k in group_fields})
+                           for g in known.get("groups", [])]
+        return cls(**known)
+
+    def save(self, path: str | Path) -> None:
+        """Write the result sidecar.
+
+        Args:
+            path: Path of the sidecar.
+        """
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(asdict(self), handle, ensure_ascii=False)
+
+
+class ResultStore:
+    """In-memory store of results, with optional sidecar files.
+
+    Args:
+        max_results: Results kept in memory; the oldest go first.
+    """
+
+    def __init__(self, max_results: int = 64) -> None:
+        self.max_results = max_results
+        self._results: OrderedDict[str, StoredResult] = OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._results)
+
+    def put(self, result: StoredResult, sidecar: bool = False) -> None:
+        """Keep a result, and save its sidecar when asked and a source path is known."""
+        self._results[result.result_id] = result
+        self._results.move_to_end(result.result_id)
+        while len(self._results) > self.max_results:
+            self._results.popitem(last=False)
+        if sidecar and result.source_path:
+            path = sidecar_path_for(result.source_path, result.result_id)
+            result.save(path)
+            log_save(f"Result {result.result_id} saved to {path}")
+
+    def get(self, result_id: str, path: str | Path | None = None) -> StoredResult:
+        """Find a result in memory, or in the sidecar next to ``path``.
+
+        Raises:
+            UnknownResultError: The id is unknown or expired.
+        """
+        if result_id in self._results:
+            self._results.move_to_end(result_id)
+            return self._results[result_id]
+        if path is not None and _RESULT_ID_RE.match(result_id):
+            sidecar = sidecar_path_for(path, result_id)
+            if sidecar.is_file():
+                stored = StoredResult.load(sidecar)
+                self.put(stored)
+                return stored
+        raise UnknownResultError(
+            f"Unknown or expired result id '{result_id}'. Run the condensation again to get a "
+            "fresh result id (the same input and parameters give the same id), or read the "
+            "original document directly."
+        )
+
+    def expand(self, result_id: str, group_ids: Iterable[int], path: str | Path | None = None) -> dict[int, str]:
+        """Original text of some cut groups.
+
+        Args:
+            result_id: Result identifier.
+            group_ids: Groups to expand.
+            path: Input document, to look for a sidecar.
+
+        Returns:
+            Group id to original text, in the order requested.
+
+        Raises:
+            UnknownResultError: Unknown result or group.
+        """
+        stored = self.get(result_id, path)
+        return {gid: group_text(stored.text, stored.group(gid)) for gid in group_ids}
+
+    def render_partial(self, result_id: str, expanded: Iterable[int], path: str | Path | None = None) -> str:
+        """The result's text with the given groups expanded and the others as markers.
+
+        Raises:
+            UnknownResultError: Unknown result or group.
+        """
+        stored = self.get(result_id, path)
+        wanted = list(expanded)
+        for gid in wanted:
+            stored.group(gid)
+        return render(stored.text, stored.groups, set(wanted))
