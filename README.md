@@ -137,7 +137,7 @@ To try many parameter sets on one document, embed it once with `prepare_analysis
 skim gui report.md
 ```
 
-The sidebar holds the document (path, file picker or upload, "Analyse" button) and the selection parameters; the main area shows the report, the document and the selected units. The heatmap colours each unit by coverage, adherence, combined score or residual (optionally weighted by topic weight); the condensed view replaces cut groups with markers that expand on click. Click two units to see their similarity; click a cut unit to see which kept unit covers it. Only "Analyse" computes embeddings: every other control reruns the selection instantly. The "?" icon of each control explains what it does to the selection.
+The sidebar holds the document (path or file picker, "Analyse" button) and the selection parameters; the main area shows the report, the document and the selected units. The heatmap colours each unit by coverage, adherence, combined score or residual (optionally weighted by topic weight); the condensed view replaces cut groups with markers that expand on click. Click two units to see their similarity; click a cut unit to see which kept unit covers it. Only "Analyse" computes embeddings: every other control reruns the selection instantly. The "?" icon of each control explains what it does to the selection.
 
 ### Windows Context Menu Integration
 

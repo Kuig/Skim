@@ -10,7 +10,6 @@ __all__ = ["HELP", "TAU_OFF_NOTE", "policy_help"]
 HELP: dict[str, str] = {
     # Document
     "source_path": "Path of a `.md`, `.markdown` or `.txt` file (`.txt` is read as plain text).",
-    "upload": "An uploaded file is used instead of the path.",
     "analyse": (
         "Parses the document and computes the embeddings of every unit. This is the only slow step: "
         "every other control re-runs the selection instantly on the same analysis."

@@ -69,16 +69,10 @@ def _browse() -> None:
 
 
 def _analyse(settings: SkimSettings) -> None:
-    upload = st.session_state.get("upload")
     try:
-        if upload is not None:
-            text, path = upload.getvalue().decode("utf-8"), None
-            fmt = "text" if upload.name.lower().endswith(".txt") else "markdown"
-        else:
-            text, path = load_source(path=st.session_state["source_path"].strip())
-            fmt = None
+        text, path = load_source(path=st.session_state["source_path"].strip())
         with st.spinner("Computing embeddings..."):
-            analysis = prepare_analysis(text, settings, input_format=fmt, source_path=path)
+            analysis = prepare_analysis(text, settings, source_path=path)
     except (SkimError, OSError, UnicodeDecodeError) as exc:
         st.session_state["analysis_error"] = f"{type(exc).__name__}: {exc}"
         return
@@ -116,8 +110,6 @@ def _sidebar(settings: SkimSettings) -> SelectionParams:
         row = st.columns([4, 1], vertical_alignment="bottom")
         row[0].text_input("Path", key="source_path", help=HELP["source_path"])
         row[1].button("Browse", icon=":material/folder_open:", key="browse", help="Choose a file", on_click=_browse)
-        st.file_uploader("Or upload a file", type=["md", "markdown", "txt"], key="upload",
-                         help=HELP["upload"])
         st.button("Analyse", type="primary", key="analyse", on_click=_analyse, args=(settings,), width="stretch",
                   help=HELP["analyse"])
         st.caption(f"Model: {settings.embedding.model} on {settings.embedding.device}")
