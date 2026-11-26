@@ -139,9 +139,17 @@ skim gui report.md
 
 The sidebar holds the document (path, file picker or upload, "Analyse" button) and the selection parameters; the main area shows the report, the document and the selected units. The heatmap colours each unit by coverage, adherence, combined score or residual (optionally weighted by topic weight); the condensed view replaces cut groups with markers that expand on click. Click two units to see their similarity; click a cut unit to see which kept unit covers it. Only "Analyse" computes embeddings: every other control reruns the selection instantly.
 
-### Windows integration
+### Windows Context Menu Integration
 
-`Windows Integration/launch_gui.bat` starts the GUI from the project's `.venv` with a double-click (or drop a document on it to open that document).
+To add **Open with Skim** to the Explorer right-click menu of `.md`, `.markdown` and `.txt` files:
+
+1. Create the `.venv` and install the project (see [Installation](#installation)).
+2. Run `Windows Integration/generate_registry_files.ps1` in PowerShell. It writes `register.reg` and `unregister.reg` next to itself, with the paths of this checkout.
+3. Double-click `register.reg` and confirm. `unregister.reg` removes the entry.
+
+Run the script again, then `register.reg`, after moving the project folder.
+
+The entry opens the GUI with the file as its input. `Windows Integration/launch_gui.bat`, which the entry runs, also starts the GUI with a double-click, or with the document dropped on it. If the GUI cannot start, the console window stays open with the error.
 
 ## Architecture
 
