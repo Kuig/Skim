@@ -154,14 +154,14 @@ class SegmentationSettings:
         max_section_tokens: A section (or a document without headings) longer
             than this is split into synthetic sections.
         min_section_units: Smallest synthetic section, in units.
-        list_item_split_tokens: A list item longer than this is split into
-            sentences like a paragraph.
+        split_list_items: Split each list item into sentences like a
+            paragraph; ``False`` keeps every item as one unit.
     """
 
     default_language: str = "en"
     max_section_tokens: int = 1200
     min_section_units: int = 3
-    list_item_split_tokens: int = 150
+    split_list_items: bool = True
 
 
 @dataclass
@@ -291,7 +291,10 @@ class SkimSettings:
         seg = self.segmentation
         _check_positive("segmentation.max_section_tokens", seg.max_section_tokens)
         _check_positive("segmentation.min_section_units", seg.min_section_units)
-        _check_positive("segmentation.list_item_split_tokens", seg.list_item_split_tokens)
+        if not isinstance(seg.split_list_items, bool):
+            raise ConfigurationError(
+                f"segmentation.split_list_items must be true or false, got {seg.split_list_items!r}."
+            )
         if seg.default_language not in self.languages:
             raise ConfigurationError(
                 f"segmentation.default_language '{seg.default_language}' has no entry in languages."

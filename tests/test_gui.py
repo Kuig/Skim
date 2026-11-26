@@ -219,7 +219,7 @@ class AppTest(unittest.TestCase):
                 at.toggle(key="weighted_residual"), at.toggle(key="condensed"), at.button(key="collapse_all")]
         at.segmented_control(key="theme_mode").set_value("mixed").run()
         widgets = [*at.sidebar.slider, *at.sidebar.toggle, *at.sidebar.segmented_control,
-                   *at.sidebar.selectbox, *at.sidebar.text_input, *at.sidebar.button, *main]
+                   *at.sidebar.selectbox, *at.sidebar.text_input, *at.sidebar.checkbox, *at.sidebar.button, *main]
         self.assertIn("gamma", [w.key for w in widgets])
         missing = [w.label for w in widgets if not w.help]
         self.assertEqual(missing, [])
@@ -228,6 +228,19 @@ class AppTest(unittest.TestCase):
         self.assertFalse(at.exception)
         self.assertNotIn(TAU_OFF_NOTE, [c.value for c in at.sidebar.caption])
         self.assertEqual(at.select_slider(key="tau").help, HELP["tau"])
+
+    def test_split_list_items_applies_at_analyse(self) -> None:
+        self.doc.write_text("# List\n\n- First sentence. Second sentence.\n- Other item.\n", encoding="utf-8")
+        at = self._app()
+        at.text_input(key="source_path").set_value(str(self.doc))
+        at.button(key="analyse").click().run()
+        self.assertEqual([u.kind for u in at.session_state["analysis"].document.units],
+                         ["sentence", "sentence", "list_item"])
+        at.checkbox(key="split_list_items").uncheck().run()
+        self.assertEqual(len(at.session_state["analysis"].document.units), 3)
+        at.button(key="analyse").click().run()
+        self.assertFalse(at.exception)
+        self.assertEqual([u.kind for u in at.session_state["analysis"].document.units], ["list_item", "list_item"])
 
     def test_missing_file_reports_error(self) -> None:
         at = self._app()

@@ -99,6 +99,7 @@ class SettingsLoadTest(unittest.TestCase):
             {"implementation": "cuda"},
             {"segmentation": {"default_language": "fr"}},
             {"segmentation": {"max_section_tokens": 0}},
+            {"segmentation": {"split_list_items": "yes"}},
             {"languages": {"en": {"token_chars": 0}}},
             {"state": {"max_results": 0}},
             {"selection": {"budget": {"ratio": 0.5, "max_tokens": 100}}},

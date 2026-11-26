@@ -49,7 +49,7 @@ A model name is matched exactly, then without its `:tag`, then by the longest pr
 | `default_language` | `"en"` | Language when detection is inconclusive; must have an entry in `languages`. |
 | `max_section_tokens` | `1200` | A section's own content above this size is split into synthetic sections. |
 | `min_section_units` | `3` | Smallest synthetic section, in units. |
-| `list_item_split_tokens` | `150` | A list item above this size is split into sentences. |
+| `split_list_items` | `true` | Split each list item into sentences, like a paragraph; `false` keeps every item as one unit. |
 
 ## `languages.<code>`
 

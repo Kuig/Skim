@@ -10,6 +10,11 @@ __all__ = ["HELP", "TAU_OFF_NOTE", "policy_help"]
 HELP: dict[str, str] = {
     # Document
     "source_path": "Path of a `.md`, `.markdown` or `.txt` file (`.txt` is read as plain text).",
+    "split_list_items": (
+        "**On**: a list item of several sentences is split into them, so part of an item can be cut. "
+        "**Off**: every item is one unit, kept or cut whole. Applies at the next **Analyse**, since it "
+        "changes the units to embed."
+    ),
     "analyse": (
         "Parses the document and computes the embeddings of every unit. This is the only slow step: "
         "every other control re-runs the selection instantly on the same analysis."

@@ -39,7 +39,7 @@
         "default_language": "en",
         "max_section_tokens": 1200,
         "min_section_units": 3,
-        "list_item_split_tokens": 150
+        "split_list_items": true
     },
     "languages": {
         "en": {

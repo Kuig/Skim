@@ -8,6 +8,7 @@ control re-runs the selection on the same analysis without new embeddings
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 
 import streamlit as st
@@ -69,6 +70,9 @@ def _browse() -> None:
 
 
 def _analyse(settings: SkimSettings) -> None:
+    segmentation = dataclasses.replace(settings.segmentation,
+                                       split_list_items=bool(st.session_state["split_list_items"]))
+    settings = dataclasses.replace(settings, segmentation=segmentation)
     try:
         text, path = load_source(path=st.session_state["source_path"].strip())
         with st.spinner("Computing embeddings..."):
@@ -110,6 +114,8 @@ def _sidebar(settings: SkimSettings) -> SelectionParams:
         row = st.columns([4, 1], vertical_alignment="bottom")
         row[0].text_input("Path", key="source_path", help=HELP["source_path"])
         row[1].button("Browse", icon=":material/folder_open:", key="browse", help="Choose a file", on_click=_browse)
+        st.checkbox("Split list items", value=settings.segmentation.split_list_items, key="split_list_items",
+                    help=HELP["split_list_items"])
         st.button("Analyse", type="primary", key="analyse", on_click=_analyse, args=(settings,), width="stretch",
                   help=HELP["analyse"])
         st.caption(f"Model: {settings.embedding.model} on {settings.embedding.device}")

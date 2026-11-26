@@ -8,13 +8,13 @@ from skim.settings import SkimSettings
 from skim.tokens import TokenEstimator
 
 
-def parse(text: str, language: str = "en", input_format: str = "markdown", list_item_split_tokens: int = 150) -> ParsedDocument:
+def parse(text: str, language: str = "en", input_format: str = "markdown", split_list_items: bool = True) -> ParsedDocument:
     """Parse ``text`` with the default resources of ``language``."""
     settings = SkimSettings()
     resources = resolve_language(language, settings.languages)
     estimator = TokenEstimator(resources.token_chars)
     return parse_document(
-        text, resources, estimator, input_format=input_format, list_item_split_tokens=list_item_split_tokens
+        text, resources, estimator, input_format=input_format, split_list_items=split_list_items
     )
 
 

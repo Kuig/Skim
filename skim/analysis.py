@@ -166,7 +166,7 @@ def prepare_analysis(
     backend = get_backend(settings.implementation)
     doc = parse_document(
         text, resources, estimator, input_format=fmt,
-        list_item_split_tokens=settings.segmentation.list_item_split_tokens,
+        split_list_items=settings.segmentation.split_list_items,
     )
     if client is None:
         apply_to_client(settings.embedding)

@@ -225,13 +225,20 @@ class BlockEdgeCasesTest(unittest.TestCase):
         doc = parse("-\n- item\nlazy line\n")
         self.assertEqual(unit_texts(doc), ["item\nlazy line"])
 
-    def test_long_list_item_is_split(self) -> None:
-        item = " ".join(f"Sentence number {i} is here." for i in range(12))
-        doc = parse(f"- short\n- {item}\n", list_item_split_tokens=20)
-        kinds = [u.kind for u in doc.units]
-        self.assertEqual(kinds[0], "list_item")
-        self.assertEqual(kinds[1:], ["sentence"] * 12)
+    def test_list_items_split_into_sentences(self) -> None:
+        text = "- Short item.\n- First sentence. Second sentence.\n  Third sentence.\n- last\n"
+        doc = parse(text)
+        self.assertEqual([u.kind for u in doc.units], ["list_item", "sentence", "sentence", "sentence", "list_item"])
+        self.assertEqual(unit_texts(doc)[1:4], ["First sentence.", "Second sentence.", "Third sentence."])
         self.assertEqual({u.paragraph_id for u in doc.units}, {0})
+        assert_tiling(self, doc)
+
+    def test_list_items_kept_whole(self) -> None:
+        text = "- Short item.\n- First sentence. Second sentence.\n  Third sentence.\n- last\n"
+        doc = parse(text, split_list_items=False)
+        self.assertEqual([u.kind for u in doc.units], ["list_item"] * 3)
+        self.assertEqual(unit_texts(doc)[1], "First sentence. Second sentence.\n  Third sentence.")
+        assert_tiling(self, doc)
 
     def test_setext_levels(self) -> None:
         doc = parse("Main\n===\n\nSub title\ncontinued\n---\n\nText.")

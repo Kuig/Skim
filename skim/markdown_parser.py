@@ -15,8 +15,8 @@ Recognised blocks (a CommonMark/GFM subset):
 * HTML blocks (block-level tags, comments): atomic, ``image`` for ``<img>``,
   ``<picture>``, ``<figure>`` and ``<svg>``;
 * paragraphs made only of images: atomic ``image``;
-* bullet and ordered lists, nested at any depth: one unit per item, an item
-  above ``list_item_split_tokens`` is split into sentences;
+* bullet and ordered lists, nested at any depth: each item is split into
+  sentences, or kept as one unit with ``split_list_items=False``;
 * blockquotes: their paragraphs are split into sentences like prose; lists and
   headings inside a quote are not recognised and read as prose;
 * thematic breaks and link reference definitions: glue;
@@ -105,7 +105,7 @@ def parse_document(
     estimator: TokenEstimator,
     *,
     input_format: str = "markdown",
-    list_item_split_tokens: int = 150,
+    split_list_items: bool = True,
 ) -> ParsedDocument:
     """Parse a document into sections, paragraphs and units.
 
@@ -114,8 +114,8 @@ def parse_document(
         resources: Language resources (abbreviations, connectives).
         estimator: Token estimator for unit sizes.
         input_format: ``"markdown"`` or ``"text"``.
-        list_item_split_tokens: A list item longer than this is split into
-            sentences.
+        split_list_items: Split each list item into sentences; ``False``
+            keeps every item as one unit.
 
     Returns:
         The parsed document; its spans tile ``text`` exactly.
@@ -129,7 +129,7 @@ def parse_document(
              for m in _LINE_RE.finditer(text) if m.group(0)]
     scanner = _MarkdownScanner(text, lines) if input_format == "markdown" else _PlainScanner(text, lines)
     blocks = scanner.scan()
-    builder = _DocumentBuilder(text, scanner.work, resources, estimator, list_item_split_tokens)
+    builder = _DocumentBuilder(text, scanner.work, resources, estimator, split_list_items)
     for block in blocks:
         builder.add(block)
     return builder.finish(input_format)
@@ -440,13 +440,13 @@ class _DocumentBuilder:
         work: str,
         resources: LanguageResources,
         estimator: TokenEstimator,
-        list_item_split_tokens: int,
+        split_list_items: bool,
     ) -> None:
         self.text = text
         self.work = work
         self.resources = resources
         self.estimator = estimator
-        self.list_item_split_tokens = list_item_split_tokens
+        self.split_list_items = split_list_items
         self.sections: list[Section] = [Section(id=0, title=None, level=0)]
         self.stack: list[int] = [0]
         self.paragraphs: list[Paragraph] = []
@@ -510,8 +510,8 @@ class _DocumentBuilder:
             start, end = trimmed
             if paragraph is None:
                 paragraph = self._new_paragraph("list", block.start, block.end)
-            if self.estimator.from_chars(end - start) > self.list_item_split_tokens:
-                pieces = split_sentences(self.work, start, end, self.resources)
+            pieces = split_sentences(self.work, start, end, self.resources) if self.split_list_items else []
+            if len(pieces) > 1:
                 for s, e in pieces:
                     self._add_unit(paragraph, "sentence", s, e)
             else:
