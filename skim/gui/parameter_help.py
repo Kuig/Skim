@@ -1,0 +1,132 @@
+"""Tooltips of the GUI controls: what each parameter does to the selection.
+
+Every text is Markdown, shown by Streamlit behind the "?" icon of its control.
+The keys are the widget keys used in ``app.py``.
+"""
+from __future__ import annotations
+
+__all__ = ["HELP", "TAU_OFF_NOTE", "policy_help"]
+
+HELP: dict[str, str] = {
+    # Document
+    "source_path": "Path of a `.md`, `.markdown` or `.txt` file (`.txt` is read as plain text).",
+    "upload": "An uploaded file is used instead of the path.",
+    "analyse": (
+        "Parses the document and computes the embeddings of every unit. This is the only slow step: "
+        "every other control re-runs the selection instantly on the same analysis."
+    ),
+    # Topic
+    "theme_mode": (
+        "What the adherence of each unit is measured against.\n\n"
+        "- **auto**: the query when one is applied, else the document.\n"
+        "- **document**: the centroid of the whole document; on-topic means central to the document.\n"
+        "- **section**: the centroid of the unit's own section; favours the sentences most typical "
+        "of each section.\n"
+        "- **query**: the applied query.\n"
+        "- **mixed**: a blend of the query and a centroid (see the query weight).\n\n"
+        "It changes which units are kept only with topic weighting (τ) on; otherwise it changes "
+        "only the adherence heatmap."
+    ),
+    "query_input": (
+        "Text describing what matters, used once you press **Apply query** (a new query costs one "
+        "embedding). It is the topic in the auto and query themes and part of it in mixed. It changes "
+        "which units are kept only with topic weighting (τ) on."
+    ),
+    "apply_query": "Uses the query typed above; an empty query removes it.",
+    "gamma": "Share of the query in the mixed topic: 0 is the centroid alone, 1 the query alone.",
+    "mixed_centroid": "Centroid blended with the query: the whole document's, or the unit's own section's.",
+    "use_tau": (
+        "**Off**: every unit weighs the same and the selection is pure coverage of the document, "
+        "whatever the theme or query.\n\n"
+        "**On**: units close to the topic weigh more, so losing them costs more and they are kept "
+        "first. The selection stays diverse within the topic, because a unit similar to one "
+        "already kept adds little."
+    ),
+    "tau": (
+        "How sharply the weights favour on-topic units (weight = exp(adherence / τ)).\n\n"
+        "- **1 or more**: a gentle preference, off-topic text still gets covered.\n"
+        "- **about 0.3**: a strong preference.\n"
+        "- **0.1 or less**: nearly topic-only, off-topic text is cut almost entirely."
+    ),
+    # Budget
+    "budget_mode": (
+        "How long the result may be.\n\n"
+        "- **min_coverage**: the shortest text whose weighted coverage reaches the target. A "
+        "repetitive document shrinks a lot, a dense one little.\n"
+        "- **ratio**: a ceiling as a fraction of the original's estimated tokens.\n"
+        "- **max_tokens**: a ceiling in estimated tokens.\n\n"
+        "Ceilings count kept text, headings and markers."
+    ),
+    "budget_min_coverage": (
+        "How well the kept text must represent the document: each unit counts by its similarity to "
+        "the closest kept unit of its section, times its weight. Higher keeps more; a higher target "
+        "never gives a shorter text. Near 1 almost everything is kept."
+    ),
+    "budget_ratio": (
+        "Ceiling on the result as a fraction of the original's estimated tokens. Each marker costs "
+        "about 8 tokens, so a low ratio may be impossible on a short document: the error states the "
+        "smallest size reachable."
+    ),
+    "budget_tokens": (
+        "Ceiling on the result in estimated tokens (characters divided by a per-language factor, not "
+        "a tokenizer count). Headings, kept blocks and markers count too."
+    ),
+    # More parameters
+    "cost_exponent": (
+        "How much length counts against a unit: each step keeps the unit with the best "
+        "gain / cost^r.\n\n"
+        "- **0**: length is ignored, long and rich units win.\n"
+        "- **1**: value per token.\n"
+        "- **2 or more**: short sentences are strongly preferred."
+    ),
+    "dependency_penalty": (
+        "Discourages keeping a sentence that leans on the one before it (it opens with \"However\", "
+        "\"This\", \"Inoltre\"...) while that one is cut, which would leave it dangling. 0 has no "
+        "effect; 1 removes all its coverage gain until its predecessor is kept."
+    ),
+    "lexical_weight": (
+        "Bonus for units with rare terms, numbers and capitalised names, details that embeddings tend "
+        "to overlook. 0 is off; about 0.5 helps keep figures and names; high values let rare words "
+        "outweigh coverage."
+    ),
+    "normalization": (
+        "How adherence is rescaled before τ applies, so that a given τ behaves alike across "
+        "documents and models.\n\n"
+        "- **zscore**: distance from the mean in standard deviations; keeps how much more "
+        "on-topic a unit is.\n"
+        "- **rank**: the unit's position in the order, mapped to a bell curve; ignores the size of "
+        "the gaps, so a few outliers cannot dominate.\n\n"
+        "It matters only with topic weighting (τ) on."
+    ),
+    # Document view
+    "heatmap_on": "Colours each unit by the score chosen in the heatmap mode.",
+    "heatmap_mode": (
+        "- **coverage**: how much the unit adds to the weighted coverage when picked.\n"
+        "- **relevance**: adherence to the topic.\n"
+        "- **combined**: how early the selection picks it.\n"
+        "- **residual**: how poorly the kept text represents a cut unit; kept text stays neutral."
+    ),
+    "weighted_residual": (
+        "Multiplies the residual by the topic weight, so only losses that matter for the chosen topic "
+        "stand out. Available in residual mode."
+    ),
+    "condensed": "Shows the result: each cut group becomes a marker; click a marker to expand it in place.",
+    "collapse_all": "Folds every expanded marker back.",
+}
+
+TAU_OFF_NOTE = (
+    "Topic weighting is off: every unit weighs the same, so theme and query change only the "
+    "adherence heatmap, not which units are kept."
+)
+
+_POLICY_HELP = (
+    "How {kind} blocks are treated. Blocks are never split.\n\n"
+    "- **select**: they compete with the other units.\n"
+    "- **keep**: always kept, and counted in the budget.\n"
+    "- **drop**: always cut, and left out of the coverage."
+)
+
+
+def policy_help(kind: str) -> str:
+    """Tooltip of the policy control of an atomic block kind such as ``code``."""
+    return _POLICY_HELP.format(kind=kind.replace("_", " "))

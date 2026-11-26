@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 import tempfile
 import unittest
@@ -11,6 +12,7 @@ from unittest import mock
 from skim import logger
 from skim.api import condense
 from skim.gui.file_dialog import pick_document
+from skim.gui.parameter_help import HELP, TAU_OFF_NOTE, policy_help
 from skim.gui.view_model import build_segments, group_heat, heat_values, unit_details
 from skim.models import BudgetSpec, SelectionParams
 from skim.store import ResultStore
@@ -102,6 +104,24 @@ class ViewModelTest(unittest.TestCase):
         self.assertIsNone(unit_details(DOC, result, kept.id).covered_by)
 
 
+class ParameterHelpTest(unittest.TestCase):
+    def test_every_key_used_by_the_app_exists(self) -> None:
+        source = APP.read_text(encoding="utf-8")
+        used = set(re.findall(r'HELP\["([a-z_]+)"\]', source))
+        used |= {f"budget_{mode}" for mode in ("min_coverage", "ratio")}
+        self.assertTrue(used)
+        self.assertEqual(sorted(used - set(HELP)), [])
+        self.assertEqual(sorted(set(HELP) - used), [])
+
+    def test_texts(self) -> None:
+        for key, text in HELP.items():
+            with self.subTest(key=key):
+                self.assertTrue(text.strip())
+                self.assertNotIn("—", text)
+        self.assertIn("front matter blocks", policy_help("front_matter"))
+        self.assertNotIn("—", TAU_OFF_NOTE)
+
+
 class FileDialogTest(unittest.TestCase):
     def test_paths(self) -> None:
         inside = str(Path.cwd() / "docs" / "a.md")
@@ -190,6 +210,24 @@ class AppTest(unittest.TestCase):
         at.number_input(key="budget_tokens").set_value(3).run()
         self.assertFalse(at.exception)
         self.assertTrue(any("minimum reachable size" in e.value for e in at.error))
+
+    def test_controls_have_help_and_tau_note(self) -> None:
+        at = self._app()
+        at.text_input(key="source_path").set_value(str(self.doc))
+        at.button(key="analyse").click().run()
+        main = [at.toggle(key="heatmap_on"), at.segmented_control(key="heatmap_mode"),
+                at.toggle(key="weighted_residual"), at.toggle(key="condensed"), at.button(key="collapse_all")]
+        at.segmented_control(key="theme_mode").set_value("mixed").run()
+        widgets = [*at.sidebar.slider, *at.sidebar.toggle, *at.sidebar.segmented_control,
+                   *at.sidebar.selectbox, *at.sidebar.text_input, *at.sidebar.button, *main]
+        self.assertIn("gamma", [w.key for w in widgets])
+        missing = [w.label for w in widgets if not w.help]
+        self.assertEqual(missing, [])
+        self.assertIn(TAU_OFF_NOTE, [c.value for c in at.sidebar.caption])
+        at.toggle(key="use_tau").set_value(True).run()
+        self.assertFalse(at.exception)
+        self.assertNotIn(TAU_OFF_NOTE, [c.value for c in at.sidebar.caption])
+        self.assertEqual(at.select_slider(key="tau").help, HELP["tau"])
 
     def test_missing_file_reports_error(self) -> None:
         at = self._app()
