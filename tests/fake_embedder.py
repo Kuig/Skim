@@ -53,7 +53,8 @@ class FakeEmbeddingClient:
         self.explicit = dict(explicit or {})
         self.max_chars = max_chars
         self.prefixes = tuple(sorted(prefixes, key=len, reverse=True))
-        self.dims = dims
+        # texts without an explicit vector get vectors of the same size as the explicit ones
+        self.dims = len(next(iter(self.explicit.values()))) if self.explicit and dims == DIMENSIONS else dims
         self.context = context
         self.calls: list[tuple[str, list[str], dict[str, Any]]] = []
 

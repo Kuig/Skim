@@ -288,7 +288,7 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
                                 key="dependency_penalty", help=HELP["dependency_penalty"])
             lexical = st.slider("Lexical weight", 0.0, 2.0, defaults.lexical_weight, 0.1, key="lexical_weight",
                                 help=HELP["lexical_weight"])
-            source = st.segmented_control("Theme source", ["centroid", "text"],
+            source = st.segmented_control("Theme source", ["text", "centroid"],
                                           default=defaults.theme_source, key="theme_source",
                                           help=HELP["theme_source"])
             normalization = st.segmented_control("Adherence normalisation", ["zscore", "rank"],
@@ -302,7 +302,7 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
             theme_mode=None if theme in (None, "auto") else theme,
             mixed_centroid=centroid or "document",
             gamma=gamma,
-            theme_source=source or "centroid",
+            theme_source=source or "text",
             tau=tau,
             budget=budget,
             cost_exponent=cost,

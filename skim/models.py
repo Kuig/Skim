@@ -316,9 +316,9 @@ class SelectionParams:
             ``"document"`` or ``"section"``.
         gamma: Weight of the query in ``"mixed"`` mode, in [0, 1].
         theme_source: How the document and section topic vectors are made:
-            ``"centroid"``, the mean of the unit vectors; ``"text"``, the
-            embedding of each section's text, with the document's as the
-            length-weighted mean of its sections'. ``"text"`` costs one
+            ``"text"`` (default), the embedding of each section's text, with
+            the document's as the length-weighted mean of its sections';
+            ``"centroid"``, the mean of the unit vectors. ``"text"`` costs one
             embedding pass over the text the first time it is used.
         tau: Temperature of the topic weights; ``None`` gives uniform weights
             (pure coverage). Smaller values concentrate on the topic.
@@ -337,7 +337,7 @@ class SelectionParams:
     theme_mode: str | None = None
     mixed_centroid: str = "document"
     gamma: float = 0.5
-    theme_source: str = "centroid"
+    theme_source: str = "text"
     tau: float | None = None
     budget: BudgetSpec = field(default_factory=_default_budget)
     cost_exponent: float = 1.0

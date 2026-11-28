@@ -54,11 +54,12 @@ HELP: dict[str, str] = {
     "mixed_centroid": "Centroid blended with the query: the whole document's, or the unit's own section's.",
     "theme_source": (
         "How the document and section topics are made.\n\n"
-        "**centroid**: the mean of the unit vectors; every sentence counts the same.\n\n"
-        "**text**: the embedding of each section's own text, and their length-weighted mean for the "
-        "document. It follows what the text is about, so thesis and definition sentences rank higher and "
-        "generic ones lower. The first use embeds every section once (about one more pass over the "
-        "text). It matters only with topic weighting (τ) on and a document, section or mixed theme."
+        "**text** (default): the embedding of each section's own text, and their length-weighted mean "
+        "for the document. It follows what the text is about, so thesis and definition sentences rank "
+        "higher and generic ones lower. Every section is embedded once per analysis.\n\n"
+        "**centroid**: the mean of the unit vectors; every sentence counts the same, and nothing more is "
+        "embedded.\n\n"
+        "It changes the selection only with topic weighting (τ) on and a document, section or mixed theme."
     ),
     "use_tau": (
         "**Off**: every unit weighs the same and the selection is pure coverage of the document, "

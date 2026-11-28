@@ -153,7 +153,7 @@ def _topic_cosines(
     if mode == "query":
         return backend.cosines(vectors, list(range(n)), query_vector)
     scope = "section" if mode == "section" else (params.mixed_centroid if mode == "mixed" else "document")
-    section_themes, document_theme = analysis.text_themes(pool) if params.theme_source == "text" else ({}, None)
+    section_themes, document_theme = analysis.text_themes() if params.theme_source == "text" else ({}, None)
     if scope == "document":
         groups = {0: list(range(n))}
         centroids = {0: document_theme or backend.centroid(vectors, pool)}

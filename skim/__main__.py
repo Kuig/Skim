@@ -169,7 +169,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
                         help="Centroid blended with the query in mixed mode.")
     parser.add_argument("--gamma", type=float, help="Weight of the query in mixed mode, 0 to 1.")
     parser.add_argument("--theme-source", choices=("centroid", "text"),
-                        help="Document and section topic: mean of the unit vectors, or embedding of the text.")
+                        help="Document and section topic: embedding of each section's text (default) or mean of the unit vectors.")
     parser.add_argument("--tau", type=float,
                         help="Topic temperature; smaller values focus on the topic (default: pure coverage).")
     budget = parser.add_mutually_exclusive_group()

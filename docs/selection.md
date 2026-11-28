@@ -22,7 +22,7 @@ skim condense report.md --query "security risks" --tau 0.3 --ratio 0.4
 - `--query` alone makes the query the topic vector (`theme_mode` `query`), but with uniform weights the selection still covers everything; the query only matters once `tau` is set.
 - `--tau` sets how sharply the weights favour on-topic units: no `tau` is pure coverage, 1 is a gentle preference, 0.3 a strong one, 0.1 nearly topic-only. Selection stays diverse within the relevant part, because a unit similar to one already kept adds little.
 - `--theme-mode section` measures adherence to each unit's own section, which keeps the sentences most typical of each section; `--theme-mode mixed --gamma 0.3` blends the query with the document (or `--mixed-centroid section`) centroid.
-- `--theme-source text` builds the document and section topics from the embedding of each section's text instead of the mean of its sentences. It ranks thesis and definition sentences higher and boilerplate (navigation, metadata) lower; with `--tau 1` and no query, boilerplate is kept no more often than content. It costs about one more embedding pass the first time.
+- The document and section topics are built by default from the embedding of each section's text (`theme_source: text`), not from the mean of its sentences. They rank thesis and definition sentences higher and boilerplate (navigation, metadata) lower; with `--tau 1` and no query, boilerplate is kept no more often than content. `--theme-source centroid` uses the mean of the sentence vectors instead, which needs no extra embedding.
 
 Adherence is normalised within the document (z-scores, or ranks with `--relevance-normalization rank`), so a given `tau` behaves alike across embedding models with different similarity ranges.
 

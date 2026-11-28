@@ -5,7 +5,7 @@ import math
 import unittest
 
 from skim import logger
-from skim.errors import ParameterError
+from skim.errors import ParameterError, SkimError
 from skim.models import SelectionParams
 from skim.scoring import compute_scores
 
@@ -46,8 +46,9 @@ class TextThemesTest(unittest.TestCase):
             with self.subTest(implementation=name):
                 analysis, client = self._analysis(name)
                 before = client.call_count
-                scores = compute_scores(analysis, SelectionParams(), None)
-                sections, document = analysis.text_themes(scores.universe)
+                compute_scores(analysis, SelectionParams(theme_source="centroid"), None)
+                self.assertEqual(client.call_count, before)
+                sections, document = analysis.text_themes()
                 passages = client.texts_sent()[-3:] if client.call_count > before else []
                 self.assertEqual(passages, ["Cats\n\nCats purr softly. Cats sleep a lot.", "Kittens\n\nKittens play.",
                                             "Dogs\n\nDogs bark loudly. Dogs run fast. Dogs dig holes."])
@@ -65,16 +66,18 @@ class TextThemesTest(unittest.TestCase):
             with self.subTest(implementation=name):
                 analysis, client = self._analysis(name)
                 calls = client.call_count
-                centroid = compute_scores(analysis, SelectionParams(tau=1.0), None)
+                centroid = compute_scores(analysis, SelectionParams(tau=1.0, theme_source="centroid"), None)
                 self.assertEqual(client.call_count, calls)
-                text = compute_scores(analysis, SelectionParams(tau=1.0, theme_source="text"), None)
+                text = compute_scores(analysis, SelectionParams(tau=1.0), None)  # text is the default
                 after_first = client.call_count
                 self.assertGreater(after_first, calls)
                 compute_scores(analysis, SelectionParams(tau=1.0, theme_source="text", theme_mode="section"), None)
                 compute_scores(analysis, SelectionParams(tau=0.5, theme_source="text"), None)
+                # policies do not change the passages: still no new embedding
+                compute_scores(analysis, SelectionParams(tau=1.0, atomic_policies={"front_matter": "select"}), None)
                 self.assertEqual(client.call_count, after_first)
                 self.assertNotEqual(centroid.cosine, text.cosine)
-                _sections, document = analysis.text_themes(text.universe)
+                _sections, document = analysis.text_themes()
                 unit = 4  # "Dogs bark loudly."
                 expected = sum(a * b for a, b in zip(analysis.backend.row(analysis.vectors, unit), document))
                 self.assertAlmostEqual(text.cosine[unit], expected, places=9)
@@ -84,7 +87,7 @@ class TextThemesTest(unittest.TestCase):
             with self.subTest(implementation=name):
                 analysis, _client = self._analysis(name)
                 scores = compute_scores(analysis, SelectionParams(theme_source="text", theme_mode="section"), None)
-                sections, _document = analysis.text_themes(scores.universe)
+                sections, _document = analysis.text_themes()
                 for unit in scores.universe:
                     vector = sections[analysis.real_section_of(unit)]
                     expected = sum(a * b for a, b in zip(analysis.backend.row(analysis.vectors, unit), vector))
@@ -99,9 +102,21 @@ class TextThemesTest(unittest.TestCase):
                                                       "models": {"fake": {"context_tokens": 300}}, "model": "fake"})
         analysis = analyze_text(long_text, client=client, settings=settings)
         scores = compute_scores(analysis, SelectionParams(theme_source="text", tau=1.0), None)
-        sections, document = analysis.text_themes(scores.universe)
+        sections, document = analysis.text_themes()
         self.assertEqual(len(sections), 1)
         self.assertIsNotNone(document)
+
+    def test_dimension_mismatch_is_an_error(self) -> None:
+        analysis, client = self._analysis("python")
+        client.dims = 7
+        with self.assertRaises(SkimError):
+            analysis.text_themes()
+
+    def test_document_without_content(self) -> None:
+        analysis = analyze_text("---\ntitle: x\n---\n", client=FakeEmbeddingClient(), settings=make_settings("python"))
+        self.assertEqual(analysis.text_themes(), ({}, None))
+        scores = compute_scores(analysis, SelectionParams(tau=1.0), None)
+        self.assertEqual(len(scores.cosine), len(analysis.document.units))
 
     def test_unknown_source(self) -> None:
         with self.assertRaises(ParameterError):
