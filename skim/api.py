@@ -139,12 +139,15 @@ def build_params(
 ) -> SelectionParams:
     """Selection parameters: the settings' defaults with the given values on top.
 
-    A budget value given here replaces the default budget entirely, so only
-    one budget mode is ever in force. ``atomic_policies`` entries are merged
-    over the defaults. ``None`` leaves a value at its default; to remove the
-    default ``tau``, set it to ``None`` in the settings.
+    The defaults are :meth:`SkimSettings.selection_defaults`: the built-in
+    values, then the embedding model's profile, then the keys of the settings
+    file's ``selection`` section. A budget value given here replaces the
+    default budget entirely, so only one budget mode is ever in force.
+    ``atomic_policies`` entries are merged over the defaults. ``None`` leaves a
+    value at its default; to remove a default ``tau``, set it to ``None`` in the
+    settings.
     """
-    base = (settings or SkimSettings()).selection
+    base = (settings or SkimSettings()).selection_defaults()
     params = replace(base, budget=replace(base.budget), atomic_policies=dict(base.atomic_policies))
     for name, value in (("theme_mode", theme_mode), ("mixed_centroid", mixed_centroid), ("gamma", gamma),
                         ("tau", tau), ("cost_exponent", cost_exponent), ("dependency_penalty", dependency_penalty),
@@ -161,7 +164,8 @@ def build_params(
 def _effective(params: SelectionParams, settings: SkimSettings, query: str | None) -> SelectionParams:
     params.validate(query)
     if params.budget.mode is None:
-        fallback = settings.selection.budget if settings.selection.budget.mode else DEFAULT_BUDGET
+        defaults = settings.selection_defaults().budget
+        fallback = defaults if defaults.mode else DEFAULT_BUDGET
         params = replace(params, budget=replace(fallback))
     return params
 

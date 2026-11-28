@@ -17,6 +17,7 @@ from skim.gui.file_dialog import pick_document
 from skim.gui.parameter_help import HELP, TAU_OFF_NOTE, policy_help
 from skim.gui.view_model import build_segments, group_heat, heat_values, unit_details
 from skim.models import BudgetSpec, SelectionParams
+from skim.settings import SkimSettings
 from skim.store import ResultStore
 
 from fake_embedder import FakeEmbeddingClient
@@ -281,6 +282,38 @@ class AppTest(unittest.TestCase):
         at = self._app()
         self.assertEqual(at.segmented_control(key="device").value, "gpu")
         self.assertEqual(at.segmented_control(key="budget_mode").value, "ratio")
+
+    def test_model_defaults_load_and_save(self) -> None:
+        at = self._app()
+        self.assertEqual(at.slider(key="budget_min_coverage").value, 0.88)
+        self.assertEqual(at.slider(key="dependency_penalty").value, 1.0)
+        self.assertEqual((at.slider(key="budget_min_coverage").min, at.slider(key="budget_min_coverage").max,
+                          at.slider(key="budget_min_coverage").step), (0.7, 0.99, 0.01))
+        at.slider(key="lexical_weight").set_value(1.2).run()
+        at.selectbox(key="embedding_model").set_value("nomic-embed-text:latest").run()
+        self.assertFalse(at.exception)
+        self.assertEqual(at.slider(key="lexical_weight").value, 0.0)
+        self.assertEqual(at.slider(key="budget_min_coverage").value, 0.9)
+        at.checkbox(key="load_model_defaults").uncheck().run()
+        at.slider(key="lexical_weight").set_value(0.7).run()
+        at.selectbox(key="embedding_model").set_value("bge-m3").run()
+        self.assertEqual(at.slider(key="lexical_weight").value, 0.7)
+        at.slider(key="budget_min_coverage").set_value(0.86).run()
+        at.button(key="save_model_defaults").click().run()
+        self.assertFalse(at.exception)
+        saved = json.loads(self.config.read_text(encoding="utf-8"))
+        self.assertEqual(saved["selection"], {})
+        self.assertEqual(saved["embedding"]["model"], "bge-m3")
+        profile = saved["embedding"]["models"]["bge-m3"]
+        self.assertEqual(profile["context_tokens"], 8192)
+        self.assertEqual(profile["selection"]["lexical_weight"], 0.7)
+        self.assertEqual(profile["selection"]["budget"]["min_coverage"], 0.86)
+        reloaded = SkimSettings.load(self.config)
+        self.assertEqual(reloaded.selection_defaults().budget.min_coverage, 0.86)
+        at.selectbox(key="embedding_model").set_value("nomic-embed-text:latest").run()
+        at.button(key="save_model_defaults").click().run()
+        saved = json.loads(self.config.read_text(encoding="utf-8"))
+        self.assertIn("lexical_weight", saved["embedding"]["models"]["nomic-embed-text"]["selection"])
 
     def test_embedding_model_menu(self) -> None:
         at = self._app()

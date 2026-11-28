@@ -131,6 +131,7 @@ class Layout:
         self.joinable = [not _any_between(heading_starts, self.ends[k], self.starts[k + 1]) for k in range(self.n - 1)]
         self.para_first: dict[int, int] = {}
         self.para_last: dict[int, int] = {}
+        self.list_paragraph = {p.id: p.kind == "list" for p in doc.paragraphs}
         for unit in units:
             self.para_first.setdefault(unit.paragraph_id, unit.id)
             self.para_last[unit.paragraph_id] = unit.id
@@ -163,7 +164,7 @@ class Layout:
         tail = ""
         if self.extends(first, last):
             end += self.gap[last]
-            opener = self.para_first[self.paragraph[last]]
+            opener = self._opener(last + 1)
             tail = self.doc.text[self.ends[opener - 1]:self.starts[opener]]
         return GroupShape(
             first=first,
@@ -175,6 +176,22 @@ class Layout:
             tokens=self.estimator.from_chars(end - start),
             size_label=self.size_label(first, last),
         )
+
+    def _opener(self, unit: int) -> int:
+        """The unit whose leading glue the marker tail repeats before ``unit``.
+
+        In prose it is the first unit of the paragraph (the tail restores the
+        paragraph break). A whole list is one paragraph, so there it is the
+        first unit of the item holding ``unit``: the tail repeats that item's
+        own bullet or number, not the first item's.
+        """
+        paragraph = self.paragraph[unit]
+        first = self.para_first[paragraph]
+        if not self.list_paragraph[paragraph]:
+            return first
+        while unit > first and "\n" not in self.doc.text[self.ends[unit - 1]:self.starts[unit]]:
+            unit -= 1
+        return unit
 
     def level(self, first: int, last: int) -> str:
         """Level of the group ``first..last``."""

@@ -6,9 +6,11 @@ coverage universe (every unit except ``drop`` blocks). ``keep`` blocks are in
 
 At each step the candidate with the highest ratio is taken::
 
-    ratio(j) = (gain(j) * dependency(j) + lexical_weight * lexical(j)) / cost(j) ** r
+    ratio(j) = (gain(j) * dependency(j) + lexical_weight * w(j) * lexical(j)) / cost(j) ** r
 
-``gain`` is the marginal increase of ``F``; ``dependency`` is ``1 - p`` for a
+``gain`` is the marginal increase of ``F``; the lexical bonus is scaled by the
+topic weight ``w(j)``, so it only rewards units that matter for the topic;
+``dependency`` is ``1 - p`` for a
 dependent unit whose predecessor is cut, else 1; ``cost`` is the change in
 estimated tokens of the rendered text, markers included (adding a unit can
 split a cut group in two, adding a marker, or remove one), floored at
@@ -183,7 +185,7 @@ class _Greedy:
         predecessor = self.scores.predecessor[unit]
         if predecessor is not None and not self.kept[predecessor]:
             effective *= 1.0 - self.params.dependency_penalty
-        numerator = effective + self.params.lexical_weight * self.scores.lexical[unit]
+        numerator = effective + self.params.lexical_weight * self.scores.bonus[unit]
         delta = self.delta_length(unit)
         if self.params.cost_exponent == 0:
             return numerator, gain, delta
@@ -354,12 +356,12 @@ def _ceiling_selection(
         if greedy.candidate[unit] and not greedy.kept[unit]:
             delta = greedy.delta_length(unit)
             if greedy.length + delta <= budget_chars:
-                worth = greedy.gain(unit) + params.lexical_weight * scores.lexical[unit]
+                worth = greedy.gain(unit) + params.lexical_weight * scores.bonus[unit]
                 singles.append((round(worth, DECISION_DIGITS), -unit))
     base_value = greedy.value
     picks = greedy.run(budget_chars, stop_at_zero=True)
     kept = greedy.kept
-    greedy_worth = greedy.value + params.lexical_weight * sum(scores.lexical[p.unit_id] for p in picks)
+    greedy_worth = greedy.value + params.lexical_weight * sum(scores.bonus[p.unit_id] for p in picks)
     if singles:
         worth, negative_unit = max(singles)
         if worth + base_value > round(greedy_worth, DECISION_DIGITS) + 10 ** -DECISION_DIGITS:

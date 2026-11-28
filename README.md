@@ -62,13 +62,12 @@ Settings live in `config.json` (current directory first, then the project root).
         "keep_alive": "1m"
     },
     "selection": {
-        "tau": 0.5,
-        "budget": {"min_coverage": 0.9}
+        "atomic_policies": {"code": "keep"}
     }
 }
 ```
 
-By default embeddings run **on CPU** (`num_gpu: 0`), so a chat model already loaded in VRAM is not evicted; set `"device": "gpu"` to let Ollama decide. Model prefixes (EmbeddingGemma's task prompts, for instance) are applied automatically for known models. Every key is described in [docs/configuration.md](docs/configuration.md). No API key is needed for Ollama; other providers read their credentials through UnifiedAiClient.
+By default embeddings run **on CPU** (`num_gpu: 0`), so a chat model already loaded in VRAM is not evicted; set `"device": "gpu"` to let Ollama decide. Model prefixes (EmbeddingGemma's task prompts, for instance) are applied automatically for known models. So are calibrated selection defaults (coverage target, dependency penalty, lexical weight) for bge-m3 and EmbeddingGemma. A key in `selection` overrides them for every model, so keep there only what you want to pin. Every key is described in [docs/configuration.md](docs/configuration.md). No API key is needed for Ollama; other providers read their credentials through UnifiedAiClient.
 
 ## Usage
 
@@ -81,7 +80,7 @@ skim condense report.md --max-tokens 1500 --json > result.json
 skim analyze report.md --query "risks" > scores.json
 ```
 
-Budget flags are mutually exclusive: `--ratio` and `--max-tokens` are hard ceilings in estimated tokens (markers and headings included), `--min-coverage` keeps the shortest text that reaches that weighted coverage. Without one, the configured default applies (`min_coverage` 0.9). Other flags: `--theme-mode`, `--gamma`, `--tau`, `--cost-exponent`, `--dependency-penalty`, `--lexical-weight`, `--policy KIND=POLICY`, `--language`, `--input-format`; `--set KEY=VALUE` overrides any setting (`--set embedding.batch_size=16`). The condensed text goes to standard output (log lines go to standard error) unless `--output` is given. `skim condense --help` lists everything.
+Budget flags are mutually exclusive: `--ratio` and `--max-tokens` are hard ceilings in estimated tokens (markers and headings included), `--min-coverage` keeps the shortest text that reaches that weighted coverage. Without one, the default applies: the budget set in `config.json`, else the embedding model's calibrated target (`min_coverage` 0.88 for bge-m3, 0.93 for embeddinggemma), else 0.9. Other flags: `--theme-mode`, `--gamma`, `--tau`, `--cost-exponent`, `--dependency-penalty`, `--lexical-weight`, `--policy KIND=POLICY`, `--language`, `--input-format`; `--set KEY=VALUE` overrides any setting (`--set embedding.batch_size=16`). The condensed text goes to standard output (log lines go to standard error) unless `--output` is given. `skim condense --help` lists everything.
 
 The CLI has no `expand` command: each call is a separate process. Use `--structured-output result.json`, whose groups carry the offsets of the hidden text, or the MCP server or GUI, which keep results in memory.
 
@@ -139,7 +138,7 @@ To try many parameter sets on one document, embed it once with `prepare_analysis
 skim gui report.md
 ```
 
-The sidebar holds the document (path or file picker, list splitting, embedding model from those the provider offers, CPU or GPU device, "Analyse" button), the selection parameters and "Save settings", which writes everything but the query to the settings file in use; the main area shows the report, the document and the selected units. The heatmap colours each unit by coverage, adherence, combined score or residual (optionally weighted by topic weight); the condensed view replaces cut groups with markers that expand on click. Click two units to see their similarity; click a cut unit to see which kept unit covers it. Only "Analyse" computes embeddings: every other control reruns the selection instantly. The "?" icon of each control explains what it does to the selection.
+The sidebar holds the document (path or file picker, list splitting, embedding model from those the provider offers, CPU or GPU device, "Analyse" button), the selection parameters (with "Load model defaults", switching model resets them to that model's calibrated defaults), "Save settings", which writes everything but the query to the settings file in use, and "Save as model defaults", which stores the selection parameters in the chosen model's profile; the main area shows the report, the document and the selected units. The heatmap colours each unit by coverage, adherence, combined score or residual (optionally weighted by topic weight); the condensed view replaces cut groups with markers that expand on click. Click two units to see their similarity; click a cut unit to see which kept unit covers it. Only "Analyse" computes embeddings: every other control reruns the selection instantly. The "?" icon of each control explains what it does to the selection.
 
 ### Windows Context Menu Integration
 

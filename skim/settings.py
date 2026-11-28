@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import json
 import typing
-from dataclasses import MISSING, asdict, dataclass, field, fields, is_dataclass
+from dataclasses import MISSING, asdict, dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from skim.errors import ConfigurationError, ParameterError
 from skim.logger import log_save, log_warning
-from skim.models import SelectionParams
+from skim.models import BudgetSpec, SelectionParams
 
 __all__ = [
     "CONFIG_FILENAME",
@@ -35,6 +35,7 @@ __all__ = [
     "StateSettings",
     "SkimSettings",
     "resolve_config_path",
+    "apply_selection",
     "apply_to_client",
 ]
 
@@ -57,20 +58,29 @@ class ModelProfile:
         query_prefix: Text prepended to the query before embedding.
         context_tokens: Context window of the model, in tokens. Sent to Ollama
             as ``num_ctx`` and used to keep over-long units out of batches.
+        selection: Default selection parameters calibrated for the model, a
+            partial ``selection`` section (``budget`` given whole). They apply
+            over the built-in defaults, and keys present in the file's own
+            ``selection`` section override them.
     """
 
     document_prefix: str = ""
     query_prefix: str = ""
     context_tokens: int = _UNKNOWN_MODEL_CONTEXT
+    selection: dict[str, Any] = field(default_factory=dict)
 
 
 def _default_model_profiles() -> dict[str, ModelProfile]:
     return {
-        "bge-m3": ModelProfile(context_tokens=8192),
+        "bge-m3": ModelProfile(
+            context_tokens=8192,
+            selection={"budget": {"min_coverage": 0.88}, "dependency_penalty": 1.0, "lexical_weight": 0.5},
+        ),
         "embeddinggemma": ModelProfile(
             document_prefix="title: none | text: ",
             query_prefix="task: search result | query: ",
             context_tokens=2048,
+            selection={"budget": {"min_coverage": 0.93}, "dependency_penalty": 1.0, "lexical_weight": 0.5},
         ),
         "nomic-embed-text": ModelProfile(
             document_prefix="search_document: ",
@@ -138,16 +148,26 @@ class EmbeddingSettings:
             The matching profile, or a default profile with no prefixes and a
             conservative context when none matches, and a flag telling which.
         """
+        key = self.profile_key(model)
+        if key is None:
+            return ModelProfile(), False
+        return self.models[key], True
+
+    def profile_key(self, model: str | None = None) -> str | None:
+        """Key of the profile that applies to a model, or ``None``.
+
+        The exact name wins, then the name without its tag
+        (``bge-m3:latest``), then the longest profile key the name starts with
+        (``embeddinggemma-2:270m`` uses ``embeddinggemma``).
+        """
         name = model or self.model
         if name in self.models:
-            return self.models[name], True
+            return name
         base = name.split(":", 1)[0]
         if base in self.models:
-            return self.models[base], True
+            return base
         candidates = [key for key in self.models if base.startswith(key)]
-        if candidates:
-            return self.models[max(candidates, key=len)], True
-        return ModelProfile(), False
+        return max(candidates, key=len) if candidates else None
 
 
 @dataclass
@@ -221,8 +241,12 @@ class SkimSettings:
             installed), ``"python"`` or ``"numpy"``.
         segmentation: Sectioning and unit splitting.
         languages: Per-language resources, keyed by language code.
-        selection: Default selection parameters.
+        selection: Selection parameters of the file. Only the keys the file
+            actually sets take part in :meth:`selection_defaults`; the others
+            give way to the model's profile.
         state: Retention of results for ``expand``.
+        explicit_selection: Keys of ``selection`` present in the loaded file
+            or dict (internal, never written back).
     """
 
     embedding: EmbeddingSettings = field(default_factory=EmbeddingSettings)
@@ -231,6 +255,36 @@ class SkimSettings:
     languages: dict[str, LanguageProfile] = field(default_factory=_default_languages)
     selection: SelectionParams = field(default_factory=SelectionParams)
     state: StateSettings = field(default_factory=StateSettings)
+    explicit_selection: frozenset[str] = field(
+        default_factory=frozenset, repr=False, compare=False, metadata={"internal": True}
+    )
+
+    def selection_defaults(self, model: str | None = None, include_file: bool = True) -> SelectionParams:
+        """Default selection parameters for a model.
+
+        The built-in defaults, then the model profile's ``selection``, then the
+        keys the settings file sets in its own ``selection`` section, which
+        always win. A model without a profile gets the built-in defaults and
+        the file's keys.
+
+        Args:
+            model: Embedding model name; defaults to ``embedding.model``.
+            include_file: Apply the file's own ``selection`` keys; ``False``
+                gives the model's defaults alone.
+
+        Returns:
+            A fresh :class:`SelectionParams`.
+        """
+        profile, _found = self.embedding.profile(model)
+        params = apply_selection(SelectionParams(), profile.selection, "the model profile")
+        for name in (self.explicit_selection if include_file else ()):
+            value = getattr(self.selection, name)
+            if name == "budget":
+                value = replace(value)
+            elif name == "atomic_policies":
+                value = dict(value)
+            setattr(params, name, value)
+        return params
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> SkimSettings:
@@ -259,6 +313,7 @@ class SkimSettings:
         if not isinstance(data, dict):
             raise ConfigurationError(f"{resolved} must contain a JSON object.")
         settings = _build(cls, data, str(resolved))
+        settings.explicit_selection = _selection_keys(data)
         settings.validate()
         return settings
 
@@ -274,18 +329,23 @@ class SkimSettings:
             The validated settings.
         """
         settings = _build(cls, data, source)
+        settings.explicit_selection = _selection_keys(data)
         settings.validate()
         return settings
 
     def to_dict(self) -> dict[str, Any]:
         """Return the settings as nested JSON-compatible dicts."""
-        return asdict(self)
+        data = asdict(self)
+        data.pop("explicit_selection", None)
+        return data
 
     def save(self, path: str | Path) -> None:
-        """Validate the settings and write them as a complete JSON file.
+        """Validate the settings and write them as a JSON file.
 
-        Every key is written, in the layout of ``config.json.example``; keys of
-        the previous file that Skim does not know are not kept.
+        Every key is written, in the layout of ``config.json.example``, except
+        that the ``selection`` section holds only the keys in
+        :attr:`explicit_selection`, so the model profiles keep applying to the
+        others. Keys of the previous file that Skim does not know are not kept.
 
         Args:
             path: Path of the file to write.
@@ -296,7 +356,9 @@ class SkimSettings:
         """
         self.validate()
         target = Path(path)
-        content = json.dumps(self.to_dict(), indent=4, ensure_ascii=False) + "\n"
+        data = self.to_dict()
+        data["selection"] = {key: value for key, value in data["selection"].items() if key in self.explicit_selection}
+        content = json.dumps(data, indent=4, ensure_ascii=False) + "\n"
         temporary = target.with_name(target.name + ".tmp")
         temporary.write_text(content, encoding="utf-8")
         temporary.replace(target)
@@ -320,6 +382,11 @@ class SkimSettings:
             raise ConfigurationError(f"embedding.isolate_ratio must be in (0, 1], got {emb.isolate_ratio}.")
         for name, profile in emb.models.items():
             _check_positive(f"embedding.models.{name}.context_tokens", profile.context_tokens)
+            where = f"embedding.models.{name}.selection"
+            try:
+                apply_selection(SelectionParams(), profile.selection, where).validate()
+            except ParameterError as exc:
+                raise ConfigurationError(f"{where}: {exc}") from exc
         seg = self.segmentation
         _check_positive("segmentation.max_section_tokens", seg.max_section_tokens)
         _check_positive("segmentation.min_section_units", seg.min_section_units)
@@ -347,6 +414,44 @@ class SkimSettings:
             self.selection.validate()
         except ParameterError as exc:
             raise ConfigurationError(f"selection: {exc}") from exc
+
+
+def apply_selection(params: SelectionParams, overrides: dict[str, Any], where: str) -> SelectionParams:
+    """Return a copy of ``params`` with a partial ``selection`` section applied.
+
+    ``budget`` replaces the budget as a whole; ``atomic_policies`` entries are
+    merged over the existing ones; every other key replaces its value.
+
+    Raises:
+        ConfigurationError: ``overrides`` is not an object, names an unknown
+            parameter, or gives a malformed budget.
+    """
+    if not isinstance(overrides, dict):
+        raise ConfigurationError(f"{where} must be a JSON object.")
+    result = replace(params, budget=replace(params.budget), atomic_policies=dict(params.atomic_policies))
+    known = {f.name for f in fields(SelectionParams)}
+    for key, value in overrides.items():
+        if key not in known:
+            raise ConfigurationError(f"Unknown selection parameter '{key}' in {where}.")
+        if key == "budget":
+            if not isinstance(value, dict):
+                raise ConfigurationError(f"{where}.budget must be a JSON object.")
+            result.budget = _build(BudgetSpec, value, f"{where}.budget")
+        elif key == "atomic_policies":
+            if not isinstance(value, dict):
+                raise ConfigurationError(f"{where}.atomic_policies must be a JSON object.")
+            result.atomic_policies.update(value)
+        else:
+            setattr(result, key, value)
+    return result
+
+
+def _selection_keys(data: Any) -> frozenset[str]:
+    section = data.get("selection") if isinstance(data, dict) else None
+    if not isinstance(section, dict):
+        return frozenset()
+    known = {f.name for f in fields(SelectionParams)}
+    return frozenset(key for key in section if key in known)
 
 
 def resolve_config_path(path: str | Path | None = None) -> Path | None:
@@ -388,7 +493,7 @@ def _build(cls: type, data: Any, where: str) -> Any:
     if not isinstance(data, dict):
         raise ConfigurationError(f"{where} must be a JSON object, got {type(data).__name__}.")
     hints = typing.get_type_hints(cls)
-    known = {f.name: f for f in fields(cls)}
+    known = {f.name: f for f in fields(cls) if not f.metadata.get("internal")}
     unknown = sorted(set(data) - set(known))
     if unknown:
         log_warning(f"Ignoring unknown keys in {where}: {', '.join(unknown)}")

@@ -16,22 +16,38 @@
             "bge-m3": {
                 "document_prefix": "",
                 "query_prefix": "",
-                "context_tokens": 8192
+                "context_tokens": 8192,
+                "selection": {
+                    "budget": {
+                        "min_coverage": 0.88
+                    },
+                    "dependency_penalty": 1.0,
+                    "lexical_weight": 0.5
+                }
             },
             "embeddinggemma": {
                 "document_prefix": "title: none | text: ",
                 "query_prefix": "task: search result | query: ",
-                "context_tokens": 2048
+                "context_tokens": 2048,
+                "selection": {
+                    "budget": {
+                        "min_coverage": 0.93
+                    },
+                    "dependency_penalty": 1.0,
+                    "lexical_weight": 0.5
+                }
             },
             "nomic-embed-text": {
                 "document_prefix": "search_document: ",
                 "query_prefix": "search_query: ",
-                "context_tokens": 8192
+                "context_tokens": 8192,
+                "selection": {}
             },
             "mxbai-embed-large": {
                 "document_prefix": "",
                 "query_prefix": "Represent this sentence for searching relevant passages: ",
-                "context_tokens": 512
+                "context_tokens": 512,
+                "selection": {}
             }
         }
     },

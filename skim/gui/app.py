@@ -23,7 +23,7 @@ from skim.gui.file_dialog import pick_document
 from skim.gui.parameter_help import HELP, TAU_OFF_NOTE, policy_help
 from skim.gui.view_model import HEAT_COLORS, HEATMAP_MODES, build_segments, unit_details
 from skim.models import ATOMIC_POLICIES, POLICY_KEYS, BudgetSpec, SelectionParams, SkimResult
-from skim.settings import CONFIG_FILENAME, DEVICES, SkimSettings, apply_to_client, resolve_config_path
+from skim.settings import CONFIG_FILENAME, DEVICES, ModelProfile, SkimSettings, apply_to_client, resolve_config_path
 from skim.store import ResultStore
 
 logger.set_backend("streamlit")
@@ -35,6 +35,9 @@ except ImportError:
     pass
 
 TAU_CHOICES = [0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0]
+COVERAGE_RANGE = (0.70, 0.99, 0.01, 0.9)
+"""Coverage target slider: (min, max, step, value when nothing else applies); calibrated targets lie in 0.85-0.95."""
+RATIO_RANGE = (0.05, 1.0, 0.05, 0.5)
 VIEW_KEY = "document_view"
 
 
@@ -109,9 +112,11 @@ def _model_picker(settings: SkimSettings) -> tuple[str, int | None]:
     row = st.columns([4, 1], vertical_alignment="bottom")
     if models:
         options = list(models) if current in models else [current, *models]
-        row[0].selectbox("Embedding model", options, key="embedding_model", help=HELP["embedding_model"])
+        row[0].selectbox("Embedding model", options, key="embedding_model", help=HELP["embedding_model"],
+                         on_change=_on_model_change, args=(settings,))
     else:
-        row[0].text_input("Embedding model", key="embedding_model", help=HELP["embedding_model"])
+        row[0].text_input("Embedding model", key="embedding_model", help=HELP["embedding_model"],
+                          on_change=_on_model_change, args=(settings,))
     row[1].button("Refresh", icon=":material/refresh:", key="refresh_models", help=HELP["refresh_models"],
                   on_click=_available_models.clear)
     if not models:
@@ -121,6 +126,23 @@ def _model_picker(settings: SkimSettings) -> tuple[str, int | None]:
         st.caption(f"'{current}' is not offered by '{provider}' now.")
     model = (st.session_state["embedding_model"] or "").strip() or settings.embedding.model
     return model, models.get(model) or models.get(f"{model}:latest")
+
+
+def _selection_widget_keys() -> list[str]:
+    """Session keys of every selection control, reset when model defaults are loaded."""
+    return ["theme_mode", "gamma", "mixed_centroid", "use_tau", "tau", "budget_mode", "budget_min_coverage",
+            "budget_ratio", "budget_tokens", "cost_exponent", "dependency_penalty", "lexical_weight",
+            "normalization", *(f"policy_{kind}" for kind in POLICY_KEYS)]
+
+
+def _on_model_change(settings: SkimSettings) -> None:
+    """With "Load model defaults" ticked, reset the selection controls to the new model's defaults."""
+    if not st.session_state.get("load_model_defaults", True):
+        return
+    model = (st.session_state.get("embedding_model") or "").strip() or settings.embedding.model
+    st.session_state["selection_defaults"] = settings.selection_defaults(model, include_file=False)
+    for key in _selection_widget_keys():
+        st.session_state.pop(key, None)
 
 
 def _profile_caption(settings: SkimSettings, model: str, device: str, reported: int | None) -> str:
@@ -152,8 +174,29 @@ def _analysis_settings(settings: SkimSettings) -> SkimSettings:
 
 
 def _save_settings(settings: SkimSettings, params: SelectionParams, target: Path) -> None:
+    every_key = frozenset(f.name for f in dataclasses.fields(SelectionParams))
     try:
-        dataclasses.replace(_analysis_settings(settings), selection=params).save(target)
+        dataclasses.replace(_analysis_settings(settings), selection=params, explicit_selection=every_key).save(target)
+    except (SkimError, OSError) as exc:
+        st.error(f"{type(exc).__name__}: {exc}")
+        return
+    _load_settings.clear()
+
+
+def _save_model_defaults(settings: SkimSettings, params: SelectionParams, target: Path, model: str,
+                         reported: int | None) -> None:
+    """Write ``params`` as the defaults of ``model``'s profile, leaving the rest of the file as loaded."""
+    embedding = settings.embedding
+    key = embedding.profile_key(model) or model.split(":", 1)[0]
+    if key in embedding.models:
+        profile = embedding.models[key]
+    else:
+        context = min(reported, embedding.max_reported_context) if reported else ModelProfile().context_tokens
+        profile = ModelProfile(context_tokens=context)
+    models = dict(embedding.models)
+    models[key] = dataclasses.replace(profile, selection=dataclasses.asdict(params))
+    try:
+        dataclasses.replace(settings, embedding=dataclasses.replace(embedding, models=models)).save(target)
     except (SkimError, OSError) as exc:
         st.error(f"{type(exc).__name__}: {exc}")
         return
@@ -206,6 +249,7 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
         st.checkbox("Split list items", value=settings.segmentation.split_list_items, key="split_list_items",
                     help=HELP["split_list_items"])
         model, reported = _model_picker(settings)
+        st.checkbox("Load model defaults", value=True, key="load_model_defaults", help=HELP["load_model_defaults"])
         device = st.segmented_control("Device", DEVICES, default=settings.embedding.device, key="device",
                                       help=HELP["device"]) or settings.embedding.device
         st.caption(_profile_caption(settings, model, device, reported))
@@ -213,7 +257,7 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
                   help=HELP["analyse"])
 
         st.header("Selection")
-        defaults = settings.selection
+        defaults = st.session_state.setdefault("selection_defaults", settings.selection_defaults())
         theme = st.segmented_control("Theme", ["auto", "document", "section", "query", "mixed"],
                                      default=defaults.theme_mode or "auto", key="theme_mode",
                                      help=HELP["theme_mode"])
@@ -267,6 +311,9 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
         if st.button("Save settings", icon=":material/save:", key="save_settings", width="stretch",
                      help=HELP["save_settings"].format(path=config_target)):
             _save_settings(settings, params, config_target)
+        if st.button("Save as model defaults", icon=":material/tune:", key="save_model_defaults", width="stretch",
+                     help=HELP["save_model_defaults"].format(path=config_target)):
+            _save_model_defaults(settings, params, config_target, model, reported)
     return params
 
 
@@ -278,10 +325,16 @@ def _budget_controls(default: BudgetSpec) -> BudgetSpec:
         value = st.number_input("Max tokens", min_value=1, value=int(default.max_tokens or 1000), step=50,
                                 key="budget_tokens", help=HELP["budget_tokens"])
         return BudgetSpec(max_tokens=int(value))
-    start = float(default.value) if default.mode == mode and default.value else (0.9 if mode == "min_coverage" else 0.5)
-    value = st.slider("Coverage target" if mode == "min_coverage" else "Ratio", 0.05, 1.0, start, 0.05,
-                      key=f"budget_{mode}", help=HELP[f"budget_{mode}"])
-    return BudgetSpec(**{mode: float(value)})
+    if mode == "min_coverage":
+        low, high, step, fallback = COVERAGE_RANGE
+        label = "Coverage target"
+    else:
+        low, high, step, fallback = RATIO_RANGE
+        label = "Ratio"
+    start = float(default.value) if default.mode == mode and default.value else fallback
+    start = min(high, max(low, round(start / step) * step))
+    value = st.slider(label, low, high, round(start, 2), step, key=f"budget_{mode}", help=HELP[f"budget_{mode}"])
+    return BudgetSpec(**{mode: round(float(value), 2)})
 
 
 def _result(analysis: AnalysisData, params: SelectionParams, settings: SkimSettings) -> None:

@@ -204,6 +204,39 @@ class TauTest(unittest.TestCase):
             logger.set_backend("console")
 
 
+class LexicalBonusTest(unittest.TestCase):
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+        self.sentences, self.explicit = [], {}
+        for k in range(5):
+            sentence = f"Topic zero statement number {k}."
+            self.sentences.append(sentence)
+            self.explicit[sentence] = topic_vector(0, k + 1, spread=0.3)
+        self.offtopic = "Budget 2024 was 1234567 EUR, 98765 USD and 4321 GBP in Q3."
+        self.explicit[self.offtopic] = topic_vector(3)
+        self.explicit["topic zero"] = topic_vector(0)
+        self.text = "# Doc\n\n" + " ".join(self.sentences + [self.offtopic])
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_bonus_is_lexical_without_tau(self) -> None:
+        _a, scores, _l, _o = run_selection(self.text, params=SelectionParams(lexical_weight=1.0),
+                                           explicit=self.explicit)
+        self.assertEqual(scores.bonus, scores.lexical)
+
+    def test_off_topic_numbers_lose_their_bonus_under_tau(self) -> None:
+        for name in backends():
+            with self.subTest(implementation=name):
+                params = SelectionParams(tau=0.3, lexical_weight=2.0, budget=BudgetSpec(ratio=0.6))
+                analysis, scores, _l, outcome = run_selection(self.text, params=params, query="topic zero",
+                                                              explicit=self.explicit, implementation=name)
+                off = next(u.id for u in analysis.document.units if "1234567" in analysis.document.unit_text(u.id))
+                self.assertGreater(scores.lexical[off], 0.9)
+                self.assertLess(scores.bonus[off], 1e-3)
+                self.assertFalse(outcome.kept[off])
+
+
 class DependencyTest(unittest.TestCase):
     FILLER_ONE = "Filler one is a long sentence with many words that make it costly to keep."
     FILLER_TWO = "Filler two is a long sentence with many words that make it costly to keep."

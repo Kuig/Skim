@@ -77,7 +77,9 @@ HELP: dict[str, str] = {
     "budget_min_coverage": (
         "How well the kept text must represent the document: each unit counts by its similarity to "
         "the closest kept unit of its section, times its weight. Higher keeps more; a higher target "
-        "never gives a shorter text. Near 1 almost everything is kept."
+        "never gives a shorter text. Near 1 almost everything is kept. The useful range depends on the "
+        "embedding model: about 0.90-0.95 for embeddinggemma (calibrated 0.93), 0.85-0.92 for bge-m3 "
+        "(calibrated 0.88)."
     ),
     "budget_ratio": (
         "Ceiling on the result as a fraction of the original's estimated tokens. Each marker costs "
@@ -117,9 +119,19 @@ HELP: dict[str, str] = {
     ),
     "save_settings": (
         "Writes the selection parameters, the embedding model, the device and list splitting to "
-        "`{path}`, so the GUI, the CLI and the MCP server start with them. The query is not saved. "
-        "Every other setting in the file is kept, but the whole file is rewritten in the layout of "
-        "`config.json.example`."
+        "`{path}`, so the GUI, the CLI and the MCP server start with them. Selection parameters saved "
+        "here win over every model's defaults. The query is not saved. Every other setting in the "
+        "file is kept, but the whole file is rewritten in the layout of `config.json.example`."
+    ),
+    "save_model_defaults": (
+        "Writes the selection parameters as the defaults of the chosen embedding model, in "
+        "`embedding.models.<profile>.selection` of `{path}`. Nothing else in the file changes; the "
+        "file's own `selection` keys, if any, still win over them."
+    ),
+    "load_model_defaults": (
+        "**On**: choosing another embedding model resets the selection controls to that model's "
+        "defaults (its calibrated profile over the built-in values). **Off**: the controls keep "
+        "their current values."
     ),
     # Document view
     "heatmap_on": "Colours each unit by the score chosen in the heatmap mode.",

@@ -154,6 +154,29 @@ class MarkerTest(ApiTestCase):
         self.assertIn("section · 2 sentences", section_groups[0].marker)
         self.assertEqual(result.groups[-1].residual_max, 1.0)
 
+    def test_group_ending_inside_a_list_keeps_the_visible_item_number(self) -> None:
+        from skim.api import _layout
+        from skim.rendering import build_groups
+        from support import analyze_text
+
+        text = ("Intro sentence here.\n\n1. First step.\n2. Second step. More on two.\n3. Third step.\n"
+                "4. Fourth step.\n")
+        analysis = analyze_text(text, client=FakeEmbeddingClient())
+        layout = _layout(analysis)
+        units = [analysis.document.unit_text(u.id) for u in analysis.document.units]
+        self.assertEqual(units, ["Intro sentence here.", "First step.", "Second step.", "More on two.",
+                                 "Third step.", "Fourth step."])
+        for kept, expected in (([False, False, False, False, True, True], "\n3. Third step."),
+                               ([False, False, False, True, True, True], "\n2. More on two.")):
+            with self.subTest(kept=kept):
+                groups = build_groups(layout, kept, [0.5] * len(kept))
+                rendered = render(text, groups)
+                self.assertIn(expected, rendered)
+                self.assertNotIn("1. Third", rendered)
+                self.assertNotIn("1. More", rendered)
+                self.assertEqual(render(text, groups, {g.id for g in groups}), text)
+                self.assertEqual(len(rendered), layout.rendered_length(kept, exact=True))
+
     def test_levels_and_contiguous_groups(self) -> None:
         text = ("# T\n\nA one here. B two here. C three here.\n\nD four here. E five here.\n\n"
                 "- item one\n- item two\n- item three\n\n```\ncode\n```\n\nF six here.")
@@ -498,8 +521,27 @@ class BuildParamsTest(unittest.TestCase):
         self.assertEqual(params.atomic_policies["code"], "keep")
         self.assertEqual(params.atomic_policies["table"], "drop")
         self.assertEqual(settings.selection.atomic_policies.get("table"), "select")
-        self.assertEqual(build_params(settings).budget, BudgetSpec(min_coverage=0.9))
-        self.assertEqual(build_params().budget, BudgetSpec(min_coverage=0.9))
+        self.assertEqual(build_params(settings).budget, BudgetSpec(min_coverage=0.88))
+        self.assertEqual(build_params().budget, BudgetSpec(min_coverage=0.88))
+        unknown = make_settings(embedding={"model": "unknown-model"})
+        self.assertEqual(build_params(unknown).budget, BudgetSpec(min_coverage=0.9))
+        self.assertEqual(build_params(unknown).dependency_penalty, 0.3)
+
+    def test_profile_and_file_precedence(self) -> None:
+        gemma = make_settings(embedding={"model": "embeddinggemma-2:270m"})
+        params = build_params(gemma)
+        self.assertEqual((params.budget, params.dependency_penalty, params.lexical_weight),
+                         (BudgetSpec(min_coverage=0.93), 1.0, 0.5))
+        pinned = make_settings(embedding={"model": "embeddinggemma-2:270m"},
+                               selection={"lexical_weight": 0.0, "budget": {"ratio": 0.4}})
+        params = build_params(pinned)
+        self.assertEqual((params.budget, params.dependency_penalty, params.lexical_weight),
+                         (BudgetSpec(ratio=0.4), 1.0, 0.0))
+        self.assertEqual(build_params(pinned, lexical_weight=0.2).lexical_weight, 0.2)
+        logger.set_backend("silent")
+        self.addCleanup(logger.set_backend, "console")
+        result = condense(DOC, settings=gemma, client=FakeEmbeddingClient(), store=ResultStore())
+        self.assertEqual((result.report.budget_mode, result.report.budget_value), ("min_coverage", 0.93))
 
 
 if __name__ == "__main__":

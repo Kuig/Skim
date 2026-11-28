@@ -22,7 +22,9 @@ The work is split in two phases with very different costs. The **analysis** pars
 
 `skim.vector_ops` holds the two interchangeable backends, pure Python and numpy, for the handful of operations the other modules need (normalisation, block similarities, centroids, the vectorised marginal gains of a block and the cover update).
 
-`skim.scoring` computes, for one set of parameters, each unit's policy (`references` for reference material whatever its kind, the kind's own policy for other atomic blocks, `select` for prose), the topic vector of each unit (document or section centroid, query, or a blend), the normalised adherence, the weights `exp(rel/tau)`, the lexical bonus and the dependency links.
+`skim.scoring` computes, for one set of parameters, each unit's policy (`references` for reference material whatever its kind, the kind's own policy for other atomic blocks, `select` for prose), the topic vector of each unit (document or section centroid, query, or a blend), the normalised adherence, the weights `exp(rel/tau)`, the lexical bonus (scaled by the topic weight, so it never outweighs the topic) and the dependency links.
+
+`skim.settings` resolves the default selection parameters (`SkimSettings.selection_defaults`). It starts from the built-in values, applies the `selection` of the embedding model's profile, then the keys the settings file sets in its own `selection` section, which always win. `build_params` and the default budget go through it, so the CLI, MCP and GUI agree.
 
 `skim.layout` knows the geometry of cut groups: which units form a group, where its hidden slice starts and ends, what its marker says, and the exact rendered length of any selection. `skim.selection` runs the greedy over that model: the ratio of weighted gain to cost in estimated tokens (markers included), lazy re-evaluation of only what each choice changes, the three budget modes, the single-unit comparison of Lin and Bilmes, the full greedy order that yields every unit's rank and scores, and the residuals.
 

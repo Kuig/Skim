@@ -103,7 +103,10 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
         weighted coverage reaches that fraction). Prefer min_coverage when the goal
         is to drop redundancy without losing topics and the length may vary; use a
         ceiling when the result must fit a fixed context. Default: the server's
-        configured budget (min_coverage 0.9 unless changed).
+        configured budget, else the embedding model's calibrated target
+        (min_coverage 0.88 for bge-m3, 0.93 for embeddinggemma), else 0.9. With
+        a query and tau of 0.5 or less, prefer a ceiling: the weighted coverage
+        saturates quickly and min_coverage keeps very little.
 
         Args:
             text: The document text. Give either text or path, not both.

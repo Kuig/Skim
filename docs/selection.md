@@ -4,7 +4,7 @@ This guide shows how to get the condensation you want: which budget to use, how 
 
 ## Pick a budget
 
-Give one budget mode, or none to use the configured default (`min_coverage` 0.9).
+Give one budget mode, or none to use the default: the model's calibrated target (`min_coverage` 0.88 for bge-m3, 0.93 for embeddinggemma), else 0.9, unless `config.json` sets one.
 
 - **The text must fit a context window.** Use a ceiling: `--max-tokens 2000`, or `--ratio 0.3` for a fraction of the original. The ceiling counts kept text, headings and markers, in estimated tokens.
 - **You want to drop redundancy without losing topics, and length may vary.** Use `--min-coverage 0.85`. Skim keeps the shortest text whose weighted coverage reaches the target, so a repetitive document shrinks a lot and a dense one little. A higher target never gives a shorter text.
@@ -25,11 +25,13 @@ skim condense report.md --query "security risks" --tau 0.3 --ratio 0.4
 
 Adherence is normalised within the document (z-scores, or ranks with `--relevance-normalization rank`), so a given `tau` behaves alike across embedding models with different similarity ranges.
 
+With a query and `tau` ≤ 0.5, give a ceiling (`--ratio` or `--max-tokens`) instead of a coverage target. The weighted coverage saturates almost at once, so a `--min-coverage` budget returns very little text. With `tau` 0.1 or less nearly every weight vanishes, and the ceiling may be left largely unused.
+
 ## Shape the output
 
 - `--cost-exponent` (default 1) trades value for length: 0 ignores length, 2 strongly prefers short sentences.
 - `--dependency-penalty` (default 0.3) discourages keeping a sentence that opens with "However", "This", "Inoltre"... when the sentence before it is cut, which would leave it dangling.
-- `--lexical-weight 0.5` adds a bonus for rare terms, numbers and capitalised names, a partial remedy for embeddings' blindness to details.
+- `--lexical-weight 0.5` adds a bonus for rare terms, numbers and capitalised names, a partial remedy for embeddings' blindness to details. The calibrated models use 0.5 by default. The bonus is multiplied by the unit's topic weight, so with a query and `tau` an off-topic sentence full of figures gets no bonus.
 - `--policy code=keep`, `--policy table=drop`: per block kind, `keep` always keeps (and counts in the budget), `drop` always cuts, `select` lets the block compete. Atomic blocks are never split.
 - **Reference sections are cut by default.** Sections titled References, Bibliography, External links, See also and the like (in several languages), and LaTeX bibliographies, become one marker under their heading. They are left out of the coverage, so they cost nothing and do not dilute the coverage target. To include them, use `--policy references=select` (they compete like prose) or `references=keep`. To expand them later, use the marker.
 

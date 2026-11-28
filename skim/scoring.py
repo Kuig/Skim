@@ -28,8 +28,10 @@ capitalised word that is not the first word, else, for words of at least 4
 letters, its inverse document frequency over the document's units divided by
 ``log(N)``. The sum is divided by the square root of the word count and the
 result scaled so that the highest unit scores 1. The bonus added to a unit's
-gain is ``lexical_weight * lexical(i)``, in the same unit as the gain of a unit
-of weight 1 that covers only itself.
+gain is ``lexical_weight * w(i) * lexical(i)``: scaled by the topic weight, so
+it stays in the same unit as the gain of the unit covering only itself. Without
+``tau`` every weight is 1; with ``tau`` an off-topic unit gets almost no bonus,
+so names and numbers cannot override the topic.
 
 **Dependencies.** A unit flagged as dependent by the parser leans on the unit
 right before it when that unit is in the same coverage block.
@@ -61,6 +63,8 @@ class Scores:
         weights: Topic weights (mean 1 over the universe, 0 for ``drop``).
         lexical: Lexical score in [0, 1].
         predecessor: Unit a dependent unit leans on, or ``None``.
+        bonus: Lexical score scaled by the unit's topic weight, the quantity
+            the selection multiplies by ``lexical_weight``.
     """
 
     theme_mode: str
@@ -70,6 +74,7 @@ class Scores:
     weights: list[float]
     lexical: list[float]
     predecessor: list[int | None]
+    bonus: list[float]
 
     @property
     def universe(self) -> list[int]:
@@ -113,14 +118,16 @@ def compute_scores(analysis: AnalysisData, params: SelectionParams, query: str |
     for unit in doc.units:
         if unit.dependent and unit.id > 0 and analysis.block_of[unit.id - 1] == analysis.block_of[unit.id]:
             predecessor[unit.id] = unit.id - 1
+    lexical = lexical_scores(analysis)
     return Scores(
         theme_mode=mode,
         policy=policy,
         cosine=cosine,
         relevance=relevance,
         weights=weights,
-        lexical=lexical_scores(analysis),
+        lexical=lexical,
         predecessor=predecessor,
+        bonus=[w * x for w, x in zip(weights, lexical)],
     )
 
 

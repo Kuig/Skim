@@ -42,6 +42,8 @@ def load_settings(args: argparse.Namespace) -> Any:
 
     settings = SkimSettings.load(args.config)
     data = settings.to_dict()
+    # Only the selection keys the file sets stay explicit, so the model profile still applies to the others.
+    data["selection"] = {key: value for key, value in data["selection"].items() if key in settings.explicit_selection}
     overrides = list(getattr(args, "set", None) or [])
     for flag, key in (("model", "embedding.model"), ("device", "embedding.device"),
                       ("implementation", "implementation")):

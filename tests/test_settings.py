@@ -57,6 +57,32 @@ class SettingsLoadTest(unittest.TestCase):
         self.assertFalse(path.with_name("saved.json.tmp").exists())
         example = json.loads((PROJECT_ROOT / "config.json.example").read_text("utf-8"))
         self.assertEqual(SkimSettings().to_dict(), example)
+        saved = json.loads(path.read_text("utf-8"))
+        self.assertEqual(set(saved["selection"]), {"tau", "budget"})
+        self.assertNotIn("explicit_selection", saved)
+
+    def test_selection_defaults_precedence(self) -> None:
+        defaults = SkimSettings().selection_defaults()
+        self.assertEqual((defaults.budget.value, defaults.dependency_penalty, defaults.lexical_weight), (0.88, 1.0, 0.5))
+        gemma = SkimSettings().selection_defaults("embeddinggemma-2:270m")
+        self.assertEqual(gemma.budget.value, 0.93)
+        unknown = SkimSettings().selection_defaults("some-model")
+        self.assertEqual((unknown.budget.value, unknown.dependency_penalty, unknown.lexical_weight), (0.9, 0.3, 0.0))
+        settings = SkimSettings.load(_write(self.dir, {"selection": {"lexical_weight": 0.2}}))
+        self.assertEqual(settings.explicit_selection, frozenset({"lexical_weight"}))
+        params = settings.selection_defaults()
+        self.assertEqual((params.budget.value, params.lexical_weight), (0.88, 0.2))
+        self.assertEqual(settings.selection_defaults(include_file=False).lexical_weight, 0.5)
+        custom = SkimSettings.load(_write(self.dir, {"embedding": {"models": {"bge-m3": {"selection": {"tau": 0.4}}}}}))
+        params = custom.selection_defaults()
+        self.assertEqual((params.tau, params.budget.value, params.dependency_penalty), (0.4, 0.9, 0.3))
+        self.assertEqual(custom.embedding.models["bge-m3"].context_tokens, 8192)
+
+    def test_profile_key(self) -> None:
+        embedding = SkimSettings().embedding
+        self.assertEqual(embedding.profile_key("embeddinggemma-2:270m"), "embeddinggemma")
+        self.assertEqual(embedding.profile_key("bge-m3:latest"), "bge-m3")
+        self.assertIsNone(embedding.profile_key("unknown"))
 
     def test_save_refuses_invalid_settings(self) -> None:
         path = _write(self.dir, {"implementation": "python"})
@@ -122,6 +148,12 @@ class SettingsLoadTest(unittest.TestCase):
             {"segmentation": {"reference_headings": "References"}},
             {"segmentation": {"reference_headings": ["References", ""]}},
             {"selection": {"atomic_policies": {"references": "maybe"}}},
+            {"embedding": {"models": {"bge-m3": {"selection": {"colour": 1}}}}},
+            {"embedding": {"models": {"bge-m3": {"selection": {"lexical_weight": -1}}}}},
+            {"embedding": {"models": {"bge-m3": {"selection": {"budget": 0.5}}}}},
+            {"embedding": {"models": {"bge-m3": {"selection": {"budget": {"ratio": 0.5, "max_tokens": 10}}}}}},
+            {"embedding": {"models": {"bge-m3": {"selection": {"atomic_policies": "keep"}}}}},
+            {"embedding": {"models": {"bge-m3": {"selection": []}}}},
             {"languages": {"en": {"token_chars": 0}}},
             {"state": {"max_results": 0}},
             {"selection": {"budget": {"ratio": 0.5, "max_tokens": 100}}},
