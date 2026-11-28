@@ -8,6 +8,12 @@ upper-case initial (``J. R. Smith``), or inside a number or a URL, since those
 contain no whitespace. ``etc.`` and ``ecc.`` end a sentence when the next word
 is capitalised.
 
+No sentence ends inside an enclosure: parentheses, square brackets,
+directional quotes (``“…”``, ``«…»``) and straight double quotes when the
+region holds an even number of them. A quotation of several sentences is
+therefore one unit. An enclosure longer than :data:`MAX_ENCLOSED_CHARS`, or an
+opener that is never closed, does not prevent splitting.
+
 Known failure cases, all of which merge two sentences or split one in two:
 
 * a sentence that starts with a lower-case word (``iPhone sales rose.``) is
@@ -18,7 +24,10 @@ Known failure cases, all of which merge two sentences or split one in two:
   split point;
 * ``etc.`` followed by a proper noun splits the sentence;
 * a line break without final punctuation (a title-like line inside a
-  paragraph) is not a split point.
+  paragraph) is not a split point;
+* an enclosure that wraps independent sentences (a long parenthetical aside
+  under the length limit) keeps them together; single quotes are not tracked,
+  since ``’`` doubles as an apostrophe.
 """
 from __future__ import annotations
 
@@ -26,11 +35,16 @@ import re
 
 from skim.language import LanguageResources
 
-__all__ = ["split_sentences"]
+__all__ = ["MAX_ENCLOSED_CHARS", "split_sentences"]
+
+MAX_ENCLOSED_CHARS = 600
+"""Longest enclosure, in characters, that keeps its sentences together."""
 
 _TERMINATOR_RE = re.compile(r"(?:[.!?]+|…+)[\"'”’»)\]]*(?=\s|$)")
 _OPENERS = "\"'“‘«([¿¡"
 _TOKEN_BEFORE_RE = re.compile(r"(\S+)$")
+_PAIRS = {"(": ")", "[": "]", "“": "”", "«": "»"}
+_CLOSERS = frozenset(_PAIRS.values())
 
 
 def split_sentences(text: str, start: int, end: int, resources: LanguageResources) -> list[tuple[int, int]]:
@@ -48,6 +62,7 @@ def split_sentences(text: str, start: int, end: int, resources: LanguageResource
         sentence.
     """
     region = text[start:end]
+    enclosures = _enclosures(region)
     boundaries: list[int] = []
     for match in _TERMINATOR_RE.finditer(region):
         cut = match.end()
@@ -55,6 +70,8 @@ def split_sentences(text: str, start: int, end: int, resources: LanguageResource
         if nxt is None:
             continue
         if not _starts_sentence(region, nxt):
+            continue
+        if any(open_pos < cut <= close_pos for open_pos, close_pos in enclosures):
             continue
         if match.group(0).startswith(".") and not _period_ends_sentence(region, match.start(), nxt, resources):
             continue
@@ -83,6 +100,29 @@ def split_sentences(text: str, start: int, end: int, resources: LanguageResource
         elif not any(ch.isalnum() for ch in region):
             return []
     return [(start + s, start + e) for s, e in sentences]
+
+
+def _enclosures(region: str) -> list[tuple[int, int]]:
+    """``(opener, closer)`` positions of the balanced enclosures no longer than the limit."""
+    found: list[tuple[int, int]] = []
+    stack: list[tuple[str, int]] = []
+    for pos, ch in enumerate(region):
+        if ch in _PAIRS:
+            stack.append((_PAIRS[ch], pos))
+        elif ch in _CLOSERS:
+            for depth in range(len(stack) - 1, -1, -1):
+                if stack[depth][0] == ch:
+                    opener = stack[depth][1]
+                    del stack[depth:]
+                    if pos - opener <= MAX_ENCLOSED_CHARS:
+                        found.append((opener, pos))
+                    break
+    quotes = [pos for pos, ch in enumerate(region) if ch == '"']
+    if quotes and len(quotes) % 2 == 0:
+        for opener, closer in zip(quotes[::2], quotes[1::2]):
+            if closer - opener <= MAX_ENCLOSED_CHARS:
+                found.append((opener, closer))
+    return found
 
 
 def _trim(region: str, start: int, end: int) -> tuple[int, int] | None:

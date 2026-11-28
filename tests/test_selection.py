@@ -318,6 +318,19 @@ class ScoringTest(unittest.TestCase):
         self.assertEqual(unit_policy("code", params), "keep")
         self.assertEqual(unit_policy("sentence", params), "select")
         self.assertEqual(unit_policy("table", SelectionParams(atomic_policies={})), "select")
+        self.assertEqual(unit_policy("sentence", SelectionParams(), reference=True), "drop")
+        self.assertEqual(unit_policy("code", params, reference=True), "drop")
+        self.assertEqual(unit_policy("table", SelectionParams(atomic_policies={"references": "select"}), True), "select")
+
+    def test_reference_section_is_outside_the_universe(self) -> None:
+        text = "# Doc\n\nAlpha beta gamma. Delta epsilon zeta.\n\n## Bibliography\n\nAuthor A. Book one.\n"
+        analysis, scores, _l, outcome = run_selection(text, budget=BudgetSpec(min_coverage=1.0))
+        refs = [u.id for u in analysis.document.units if u.reference]
+        self.assertTrue(refs)
+        self.assertTrue(all(scores.policy[i] == "drop" and scores.weights[i] == 0 for i in refs))
+        self.assertTrue(all(not outcome.kept[i] and outcome.residual[i] == 0 for i in refs))
+        self.assertTrue(all(outcome.covered_by[i] is None for i in refs))
+        self.assertEqual(outcome.coverage, 1.0)
 
     def test_all_drop_document(self) -> None:
         analysis, scores, _l, outcome = run_selection("---\nk: v\n---\n", budget=BudgetSpec(min_coverage=0.9))

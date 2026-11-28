@@ -10,7 +10,11 @@ Recognised blocks (a CommonMark/GFM subset):
 * ATX headings (``#`` to ``######``) and setext headings (``===``/``---``);
 * fenced code (backticks or tildes, any indentation) and indented code
   (four spaces, outside lists): atomic;
-* display math (``$$ ... $$`` or ``\\[ ... \\]``): atomic;
+* display math (``$$ ... $$`` or ``\\[ ... \\]``): atomic. ``\\[`` opens math
+  only alone on its line or when the line ends with ``\\]``, so escaped
+  brackets (``\\[1\\] A. Author, …``) stay prose; a block whose closer does not
+  come before a blank line or a heading is not math;
+* footnote definitions (``[^1]: …`` with indented continuation lines): prose;
 * GFM pipe tables (header row plus delimiter row): atomic;
 * HTML blocks (block-level tags, comments): atomic, ``image`` for ``<img>``,
   ``<picture>``, ``<figure>`` and ``<svg>``;
@@ -24,6 +28,15 @@ Recognised blocks (a CommonMark/GFM subset):
 
 In ``"text"`` format only blank-line separated paragraphs are recognised.
 
+**Reference material.** A section whose heading, normalised (case, accents,
+leading numbering, inline markup and a final colon ignored), is a known
+reference title in any supported language (:data:`REFERENCE_HEADINGS`:
+"References", "Bibliografia", "External links", "Weblinks"...) is a
+reference section, and so are its subsections. Its units, and the prose of a
+LaTeX ``thebibliography`` environment or of a paragraph made only of
+bibliography commands (``\\printbibliography``...), are flagged
+``reference``; the selection gives them the ``references`` policy.
+
 Units are found on a working copy of the text in which list bullets and quote
 prefixes are blanked out with spaces of the same length, so offsets in the
 working copy and in the original coincide.
@@ -31,6 +44,8 @@ working copy and in the original coincide.
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from skim.language import LanguageResources
@@ -38,9 +53,29 @@ from skim.models import Paragraph, ParsedDocument, Section, Span, Unit
 from skim.sentences import split_sentences
 from skim.tokens import TokenEstimator
 
-__all__ = ["parse_document", "build_embed_text", "INPUT_FORMATS"]
+__all__ = ["parse_document", "build_embed_text", "normalise_heading", "INPUT_FORMATS", "REFERENCE_HEADINGS"]
 
 INPUT_FORMATS: tuple[str, ...] = ("markdown", "text")
+
+REFERENCE_HEADINGS: tuple[str, ...] = (
+    # English
+    "References", "Reference list", "Bibliography", "Works cited", "Literature cited", "Cited literature",
+    "Citations", "Sources", "Notes and references", "References and notes", "See also", "External links",
+    "Further reading",
+    # Italian
+    "Bibliografia", "Riferimenti", "Riferimenti bibliografici", "Fonti", "Note e riferimenti", "Sitografia",
+    "Vedi anche", "Voci correlate", "Collegamenti esterni", "Altri progetti", "Ulteriori letture",
+    "Letture consigliate",
+    # French
+    "Références", "Bibliographie", "Notes et références", "Voir aussi", "Liens externes", "Pour approfondir",
+    # German
+    "Literatur", "Literaturverzeichnis", "Quellen", "Einzelnachweise", "Siehe auch", "Weblinks",
+    # Spanish
+    "Referencias", "Bibliografía", "Fuentes", "Véase también", "Enlaces externos", "Lecturas adicionales",
+    # Portuguese
+    "Referências", "Fontes", "Ver também", "Ligações externas", "Leitura adicional",
+)
+"""Built-in titles of reference sections, matched in every language after :func:`normalise_heading`."""
 
 _LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+$")
 _ATX_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
@@ -66,6 +101,15 @@ _HTML_IMAGE_RE = re.compile(r"^\s*<(?:img|picture|figure|svg)\b", re.IGNORECASE)
 _IMAGE_ONLY_RE = re.compile(
     r"^\s*(?:(?:\[\s*)?!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])(?:\s*\]\([^)]*\))?\s*)+$"
 )
+_FOOTNOTE_DEF_RE = re.compile(r"^ {0,3}\[\^[^\]]+\]:")
+_BIB_BEGIN_RE = re.compile(r"^\s*\\{1,2}begin\{thebibliography\}")
+_BIB_END_RE = re.compile(r"\\{1,2}end\{thebibliography\}")
+_BIB_COMMAND_RE = re.compile(
+    r"^\s*\\{1,2}(?:printbibliography|bibliography|addbibresource|bibliographystyle|nocite)\b[^\n]*$"
+)
+_ALERT_RE = re.compile(r"^\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*", re.IGNORECASE)
+_ESCAPE_RE = re.compile(r"\\([^\w\s])")
+_NUMBERING_RE = re.compile(r"^(?:\d+(?:\.\d+)*[.)]?|(?:[ivxlcdm]+|[a-z])[.)])\s+")
 
 _INLINE_IMAGE_RE = re.compile(r"!\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])")
 _INLINE_LINK_RE = re.compile(r"\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])")
@@ -106,6 +150,7 @@ def parse_document(
     *,
     input_format: str = "markdown",
     split_list_items: bool = True,
+    reference_headings: Iterable[str] | None = None,
 ) -> ParsedDocument:
     """Parse a document into sections, paragraphs and units.
 
@@ -116,6 +161,8 @@ def parse_document(
         input_format: ``"markdown"`` or ``"text"``.
         split_list_items: Split each list item into sentences; ``False``
             keeps every item as one unit.
+        reference_headings: Titles of reference sections; ``None`` uses
+            :data:`REFERENCE_HEADINGS`.
 
     Returns:
         The parsed document; its spans tile ``text`` exactly.
@@ -129,7 +176,11 @@ def parse_document(
              for m in _LINE_RE.finditer(text) if m.group(0)]
     scanner = _MarkdownScanner(text, lines) if input_format == "markdown" else _PlainScanner(text, lines)
     blocks = scanner.scan()
-    builder = _DocumentBuilder(text, scanner.work, resources, estimator, split_list_items)
+    titles = REFERENCE_HEADINGS if reference_headings is None else reference_headings
+    builder = _DocumentBuilder(
+        text, scanner.work, resources, estimator, split_list_items,
+        frozenset(normalise_heading(t) for t in titles), scanner.reference_regions,
+    )
     for block in blocks:
         builder.add(block)
     return builder.finish(input_format)
@@ -145,6 +196,7 @@ class _PlainScanner:
         self.text = text
         self.lines = lines
         self.work = text
+        self.reference_regions: list[tuple[int, int]] = []
 
     def scan(self) -> list[_Block]:
         blocks: list[_Block] = []
@@ -169,6 +221,8 @@ class _MarkdownScanner:
         self.lines = lines
         self._work = list(text)
         self.blocks: list[_Block] = []
+        self.reference_regions: list[tuple[int, int]] = []
+        self._in_bibliography = False
 
     @property
     def work(self) -> str:
@@ -208,7 +262,7 @@ class _MarkdownScanner:
     def _block_at(self, i: int) -> int:
         line = self.lines[i]
         for handler in (self._fence, self._math, self._atx, self._hr, self._html, self._table,
-                        self._quote, self._list, self._indented_code):
+                        self._quote, self._footnote, self._list, self._indented_code):
             nxt = handler(i)
             if nxt is not None:
                 return nxt
@@ -229,21 +283,17 @@ class _MarkdownScanner:
         return last + 1
 
     def _math(self, i: int) -> int | None:
-        stripped = self.lines[i].text.strip()
-        if stripped.startswith("$$"):
-            if stripped.count("$$") >= 2 and len(stripped) > 4:
-                self._atomic("math", i, i)
-                return i + 1
-            closing = "$$"
-        elif stripped.startswith("\\["):
-            if "\\]" in stripped[2:]:
-                self._atomic("math", i, i)
-                return i + 1
-            closing = "\\]"
-        else:
+        kind = _math_opening(self.lines[i].text)
+        if kind is None:
             return None
+        if kind == "single":
+            self._atomic("math", i, i)
+            return i + 1
         for j in range(i + 1, len(self.lines)):
-            if closing in self.lines[j].text:
+            line = self.lines[j]
+            if line.blank or _ATX_RE.match(line.text):
+                return None
+            if kind in line.text:
                 self._atomic("math", i, j)
                 return j + 1
         return None
@@ -305,7 +355,8 @@ class _MarkdownScanner:
         text = self.lines[i].text
         return bool(
             _FENCE_RE.match(text) or _ATX_RE.match(text) or _HR_RE.match(text) or _QUOTE_RE.match(text)
-            or _BULLET_RE.match(text) or _HTML_START_RE.match(text) or text.strip().startswith(("$$", "\\["))
+            or _BULLET_RE.match(text) or _HTML_START_RE.match(text) or _math_opening(text) is not None
+            or _FOOTNOTE_DEF_RE.match(text)
         )
 
     def _quote(self, i: int) -> int | None:
@@ -334,6 +385,38 @@ class _MarkdownScanner:
         if current:
             parts.append((current[0].start, current[-1].end))
         self.blocks.append(_Block("quote", self.lines[i].start, self.lines[last].end, parts=parts))
+        return last + 1
+
+    def _footnote(self, i: int) -> int | None:
+        if not _FOOTNOTE_DEF_RE.match(self.lines[i].text):
+            return None
+        last = i
+        j = i + 1
+        while j < len(self.lines):
+            line = self.lines[j]
+            if line.blank:
+                k = j
+                while k < len(self.lines) and self.lines[k].blank:
+                    k += 1
+                if k < len(self.lines) and _indented(self.lines[k].text):
+                    j = k
+                    continue
+                break
+            if not _indented(line.text) and self._starts_block(j):
+                break
+            last = j
+            j += 1
+        parts: list[tuple[int, int]] = []
+        current: list[_Line] = []
+        for line in self.lines[i:last + 1]:
+            if not line.blank:
+                current.append(line)
+            elif current:
+                parts.append((current[0].start, current[-1].end))
+                current = []
+        if current:
+            parts.append((current[0].start, current[-1].end))
+        self.blocks.append(_Block("footnote", self.lines[i].start, self.lines[last].end, parts=parts))
         return last + 1
 
     def _list(self, i: int) -> int | None:
@@ -423,11 +506,23 @@ class _MarkdownScanner:
         segment = self.text[start:end]
         if all(_REF_DEF_RE.match(line.text) for line in self.lines[i:last + 1]):
             return last + 1
+        self._mark_bibliography(i, last, start, end)
         if _IMAGE_ONLY_RE.match(segment):
             self._atomic("image", i, last)
         else:
             self.blocks.append(_Block("prose", start, end))
         return last + 1
+
+    def _mark_bibliography(self, first: int, last: int, start: int, end: int) -> None:
+        """Record a paragraph of a LaTeX bibliography as reference material."""
+        texts = [line.text for line in self.lines[first:last + 1]]
+        opens = any(_BIB_BEGIN_RE.match(t) for t in texts)
+        if self._in_bibliography or opens or all(_BIB_COMMAND_RE.match(t) for t in texts):
+            self.reference_regions.append((start, end))
+        if opens:
+            self._in_bibliography = True
+        if self._in_bibliography and any(_BIB_END_RE.search(t) for t in texts):
+            self._in_bibliography = False
 
 
 # ── Building the document ──────────────────────────────────────────────────────
@@ -441,12 +536,16 @@ class _DocumentBuilder:
         resources: LanguageResources,
         estimator: TokenEstimator,
         split_list_items: bool,
+        reference_titles: frozenset[str] = frozenset(),
+        reference_regions: list[tuple[int, int]] | None = None,
     ) -> None:
         self.text = text
         self.work = work
         self.resources = resources
         self.estimator = estimator
         self.split_list_items = split_list_items
+        self.reference_titles = reference_titles
+        self.reference_regions = reference_regions or []
         self.sections: list[Section] = [Section(id=0, title=None, level=0)]
         self.stack: list[int] = [0]
         self.paragraphs: list[Paragraph] = []
@@ -465,7 +564,7 @@ class _DocumentBuilder:
             self._add_unit(paragraph, block.atomic_kind, block.start, block.end)
         elif block.kind == "prose":
             self._prose(block.start, block.end)
-        elif block.kind == "quote":
+        elif block.kind in ("quote", "footnote"):
             for start, end in block.parts:
                 self._prose(start, end)
         elif block.kind == "list":
@@ -482,6 +581,7 @@ class _DocumentBuilder:
             parent_id=parent,
             heading_start=block.start,
             heading_end=block.end,
+            reference=self.sections[parent].reference or normalise_heading(block.title) in self.reference_titles,
         )
         self.sections.append(section)
         self.sections[parent].children.append(section.id)
@@ -530,6 +630,8 @@ class _DocumentBuilder:
             embed_text=embed,
             tokens=self.estimator.from_chars(end - start),
             dependent=kind in ("sentence", "list_item") and _is_dependent(embed, self.resources),
+            reference=self.sections[paragraph.section_id].reference
+            or any(r_start <= start < r_end for r_start, r_end in self.reference_regions),
         )
         self.units.append(unit)
         paragraph.unit_ids.append(unit.id)
@@ -559,6 +661,43 @@ class _DocumentBuilder:
         )
 
 
+def _math_opening(line: str) -> str | None:
+    """How a line opens display math: ``"single"``, the closer to look for, or ``None``.
+
+    ``$$`` opens math at the start of a line (``$$ ... $$`` on one line is a
+    whole block). ``\\[`` opens math only alone on its line, or as a one-line
+    block that ends with ``\\]`` and holds no other ``\\]``: a line such as
+    ``\\[1\\] A. Author, …`` is escaped brackets, not math.
+    """
+    stripped = line.strip()
+    if stripped.startswith("$$"):
+        return "single" if stripped.count("$$") >= 2 and len(stripped) > 4 else "$$"
+    if stripped == "\\[":
+        return "\\]"
+    if stripped.startswith("\\[") and stripped.endswith("\\]") and len(stripped) > 4 and "\\]" not in stripped[2:-2]:
+        return "single"
+    return None
+
+
+def _indented(line: str) -> bool:
+    return line.startswith("    ") or line.startswith("\t")
+
+
+def normalise_heading(title: str) -> str:
+    """A heading title reduced for comparison with reference titles.
+
+    Inline markup, backslash escapes, accents, letter case, a leading section
+    number (``7.``, ``2.1``, ``IV.``, ``A)``) and a final colon are ignored, and
+    whitespace is collapsed: ``## 7. **REFERENCES**:`` gives ``references``.
+    """
+    text = _ESCAPE_RE.sub(r"\1", _strip_inline(title))
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = _WS_RE.sub(" ", text).strip().casefold()
+    text = _NUMBERING_RE.sub("", text, count=1)
+    return text.rstrip(":").strip()
+
+
 def _trim(text: str, start: int, end: int) -> tuple[int, int] | None:
     while start < end and text[start].isspace():
         start += 1
@@ -581,7 +720,8 @@ def build_embed_text(kind: str, raw: str) -> str:
     """Return the text to embed for a unit, stripped of markup.
 
     Prose units lose inline Markdown (links keep their text, images their alt
-    text, emphasis and code marks are dropped, HTML tags removed). Atomic
+    text, emphasis and code marks are dropped, HTML tags and a leading GFM
+    alert marker such as ``[!NOTE]`` removed). Atomic
     blocks are embedded from their own content: code without its fences,
     tables without pipes and delimiter rows, math without its delimiters,
     HTML without tags, images from their alt text and title (falling back to
@@ -632,6 +772,7 @@ def build_embed_text(kind: str, raw: str) -> str:
 
 
 def _strip_inline(text: str) -> str:
+    text = _ALERT_RE.sub("", text, count=1)
     text = _INLINE_IMAGE_RE.sub(r"\1", text)
     text = _INLINE_LINK_RE.sub(r"\1", text)
     text = _FOOTNOTE_REF_RE.sub("", text)

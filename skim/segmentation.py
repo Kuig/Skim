@@ -6,7 +6,8 @@ Two situations call for synthetic sections:
   or more synthetic sections;
 * a section's own units (its direct content, before any subsection) exceed
   ``segmentation.max_section_tokens``: they are split until every piece fits,
-  where possible.
+  where possible. Reference sections (bibliographies, link lists) are never
+  split: their content is cut by default and needs no topical structure.
 
 The method follows TextTiling. For each gap between consecutive units, the
 similarity across the gap is the cosine between the mean vector of the
@@ -66,7 +67,7 @@ def add_synthetic_sections(
     for section_id, ids in sorted(direct.items()):
         tokens = sum(units[i].tokens for i in ids)
         always = no_headings and section_id == 0
-        if not always and tokens <= settings.max_section_tokens:
+        if not always and (tokens <= settings.max_section_tokens or sections[section_id].reference):
             continue
         pieces = _segment(ids, units, vectors, backend, settings, valleys=always)
         if len(pieces) == 1 and not always:

@@ -291,7 +291,7 @@ def select(
         original_tokens = layout.estimator.count(analysis.document.text)
         budget_tokens = int(budget.max_tokens) if mode == "max_tokens" else math.floor(float(value) * original_tokens + 1e-9)
         kept = _ceiling_selection(analysis, scores, params, layout, budget_tokens)
-    residual, covered_by = residuals(analysis, kept)
+    residual, covered_by = residuals(analysis, kept, [p == "drop" for p in scores.policy])
     return SelectionOutcome(
         kept=kept,
         rank=rank,
@@ -368,13 +368,19 @@ def _ceiling_selection(
     return kept
 
 
-def residuals(analysis: AnalysisData, kept: list[bool]) -> tuple[list[float], list[int | None]]:
+def residuals(
+    analysis: AnalysisData,
+    kept: list[bool],
+    dropped: list[bool] | None = None,
+) -> tuple[list[float], list[int | None]]:
     """Residual and best kept representative of every unit.
 
     A kept unit has residual 0 and no representative. A cut unit has residual
     ``1 - max sim`` over the kept units of its block, and that unit as its
     representative (the earliest on ties); with nothing kept in its block the
-    residual is 1 and there is no representative.
+    residual is 1 and there is no representative. A ``drop`` unit (flagged in
+    ``dropped``) is outside the coverage universe: residual 0, no
+    representative, since there is nothing the selection could recover.
     """
     n = len(analysis.document.units)
     residual = [0.0] * n
@@ -383,7 +389,7 @@ def residuals(analysis: AnalysisData, kept: list[bool]) -> tuple[list[float], li
     for block in analysis.blocks:
         kept_local = [k for k, u in enumerate(block.unit_ids) if kept[u]]
         for local, unit in enumerate(block.unit_ids):
-            if kept[unit]:
+            if kept[unit] or (dropped is not None and dropped[unit]):
                 continue
             best_value = -1.0
             best_unit: int | None = None

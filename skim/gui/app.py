@@ -22,7 +22,7 @@ from skim.gui.document_view import document_view
 from skim.gui.file_dialog import pick_document
 from skim.gui.parameter_help import HELP, TAU_OFF_NOTE, policy_help
 from skim.gui.view_model import HEAT_COLORS, HEATMAP_MODES, build_segments, unit_details
-from skim.models import ATOMIC_KINDS, ATOMIC_POLICIES, BudgetSpec, SelectionParams, SkimResult
+from skim.models import ATOMIC_POLICIES, POLICY_KEYS, BudgetSpec, SelectionParams, SkimResult
 from skim.settings import CONFIG_FILENAME, DEVICES, SkimSettings, apply_to_client, resolve_config_path
 from skim.store import ResultStore
 
@@ -250,7 +250,7 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
             policies = {kind: st.selectbox(f"Policy: {kind.replace('_', ' ')}", ATOMIC_POLICIES,
                                            index=ATOMIC_POLICIES.index(defaults.atomic_policies.get(kind, "select")),
                                            key=f"policy_{kind}", help=policy_help(kind))
-                        for kind in ATOMIC_KINDS}
+                        for kind in POLICY_KEYS}
         params = SelectionParams(
             theme_mode=None if theme in (None, "auto") else theme,
             mixed_centroid=centroid or "document",

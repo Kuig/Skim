@@ -161,12 +161,17 @@ class SegmentationSettings:
         min_section_units: Smallest synthetic section, in units.
         split_list_items: Split each list item into sentences like a
             paragraph; ``False`` keeps every item as one unit.
+        reference_headings: Heading titles that mark a reference section
+            (bibliography, external links...), compared after normalisation
+            (case, accents, numbering, markup and a final colon ignored);
+            ``None`` uses the built-in multilingual list.
     """
 
     default_language: str = "en"
     max_section_tokens: int = 1200
     min_section_units: int = 3
     split_list_items: bool = True
+    reference_headings: list[str] | None = None
 
 
 @dataclass
@@ -321,6 +326,14 @@ class SkimSettings:
         if not isinstance(seg.split_list_items, bool):
             raise ConfigurationError(
                 f"segmentation.split_list_items must be true or false, got {seg.split_list_items!r}."
+            )
+        if seg.reference_headings is not None and (
+            not isinstance(seg.reference_headings, list)
+            or not all(isinstance(h, str) and h.strip() for h in seg.reference_headings)
+        ):
+            raise ConfigurationError(
+                "segmentation.reference_headings must be null or a list of non-empty strings, "
+                f"got {seg.reference_headings!r}."
             )
         if seg.default_language not in self.languages:
             raise ConfigurationError(

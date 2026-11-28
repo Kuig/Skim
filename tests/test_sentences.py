@@ -32,6 +32,22 @@ class EnglishSplitTest(unittest.TestCase):
         self.assertEqual(split('He said "Stop." Then left. (A remark.) "Quoted start." Done.'),
                          ['He said "Stop."', "Then left.", "(A remark.)", '"Quoted start."', "Done."])
 
+    def test_no_split_inside_enclosures(self) -> None:
+        self.assertEqual(split('They wrote "It is certain. It will change." Then left.'),
+                         ['They wrote "It is certain. It will change."', "Then left."])
+        self.assertEqual(split("He said “Stop. Now.” Then left."), ["He said “Stop. Now.”", "Then left."])
+        self.assertEqual(split("A remark (see Table 1. It matters.) ends here. Next."),
+                         ["A remark (see Table 1. It matters.) ends here.", "Next."])
+        self.assertEqual(split("Nested (a [b. C] d. E) f. G."), ["Nested (a [b. C] d. E) f.", "G."])
+
+    def test_unbalanced_or_long_enclosures_still_split(self) -> None:
+        self.assertEqual(split("Cover it. (NOTE: it is sticky. Then wait."),
+                         ["Cover it.", "(NOTE: it is sticky.", "Then wait."])
+        self.assertEqual(split('One "odd. Two. Three.'), ['One "odd.', "Two.", "Three."])
+        long_inner = " ".join(["Word."] * 150)
+        pieces = split(f"Start ({long_inner}) end.")
+        self.assertGreater(len(pieces), 100)
+
     def test_ellipsis(self) -> None:
         self.assertEqual(split("Wait… and see... Then go… Now."), ["Wait… and see...", "Then go…", "Now."])
 

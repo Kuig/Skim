@@ -124,6 +124,8 @@ class ParameterHelpTest(unittest.TestCase):
                 self.assertTrue(text.strip())
                 self.assertNotIn("—", text)
         self.assertIn("front matter blocks", policy_help("front_matter"))
+        self.assertIn("Bibliography", policy_help("references"))
+        self.assertNotIn("—", policy_help("references"))
         self.assertNotIn("—", TAU_OFF_NOTE)
 
 

@@ -19,6 +19,8 @@ Embeddings map text to vectors. […#3 · 2 sentences · ~41 tok] Search engines
 […#5 · section · 6 sentences · ~190 tok]
 ```
 
+Front matter and reference sections (References, Bibliography, External links and their equivalents in several languages) are cut by default behind a single marker and left out of the coverage. Set the `references` policy to `select` to let them compete.
+
 Main users are LLMs, through the MCP tools (a cheap pre-filter before putting a document in a context window, or query-oriented condensation of search results); people explore documents and scores in the GUI.
 
 **Declared limit.** Dense embeddings capture what a passage is about better than its exact content: numbers, negations and exceptions inside cut text can be lost. Skim guarantees semantic coverage and topical adherence, not informational fidelity. Cuts are reversible, and each cut group reports a *residual* (how poorly the kept text represents it) so the caller knows which markers to expand first.

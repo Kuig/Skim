@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import unittest
 
-from skim.markdown_parser import build_embed_text, parse_document
+from skim.language import resolve_language
+from skim.markdown_parser import build_embed_text, normalise_heading, parse_document
+from skim.settings import SkimSettings
+from skim.tokens import TokenEstimator
 from support import assert_tiling, parse, unit_texts
 
 SAMPLE = """---
@@ -295,6 +298,97 @@ class EmbedTextTest(unittest.TestCase):
     def test_never_empty(self) -> None:
         self.assertEqual(build_embed_text("code", "```\n```"), "code")
         self.assertEqual(build_embed_text("front_matter", "---\n---"), "front matter")
+
+    def test_alert_marker_is_stripped(self) -> None:
+        self.assertEqual(build_embed_text("sentence", "  [!IMPORTANT] **Abstract** The study."), "Abstract The study.")
+        self.assertEqual(build_embed_text("sentence", "Keep [!NOTE] inside."), "Keep [!NOTE] inside.")
+
+
+class MathAndFootnoteTest(unittest.TestCase):
+    def test_escaped_brackets_are_prose(self) -> None:
+        text = ("# R\n\n\\[1\\] A. Daoud, “Money laundering,” 2023.\n\n"
+                "\\[3\\], \\[4\\]. Consequently, banks act.\n\nDone.\n")
+        doc = parse(text)
+        self.assertNotIn("math", [u.kind for u in doc.units])
+        self.assertIn("\\[1\\] A. Daoud, “Money laundering,” 2023.", unit_texts(doc))
+        assert_tiling(self, doc)
+
+    def test_backslash_bracket_math_forms(self) -> None:
+        doc = parse("Text.\n\n\\[\nx^2 + y^2\n\\]\n\n\\[ a = b \\]\n\nEnd.")
+        self.assertEqual([u.kind for u in doc.units], ["sentence", "math", "math", "sentence"])
+
+    def test_unclosed_display_math_stops_at_blank_line(self) -> None:
+        text = "Law states:\n$$ where the variables are\n\n## Next\n\nBody text.\n\n$$\nx\n$$\n"
+        doc = parse(text)
+        self.assertEqual([s.title for s in doc.sections[1:]], ["Next"])
+        self.assertEqual([u.kind for u in doc.units][-1], "math")
+        self.assertNotIn("Next", "".join(doc.unit_text(u.id) for u in doc.units if u.kind == "math"))
+        assert_tiling(self, doc)
+
+    def test_display_math_does_not_cross_a_heading(self) -> None:
+        doc = parse("$$\nx = 1\n# Title\n$$\n")
+        self.assertEqual([s.title for s in doc.sections[1:]], ["Title"])
+        self.assertNotIn("math", [u.kind for u in doc.units])
+
+    def test_footnote_definition_with_indented_continuation(self) -> None:
+        text = ("Body with a note.[^1]\n\n[^1]: First line of the note.\n    Second line, indented.\n\n"
+                "    A second paragraph of the note.\n\nAfter the notes.\n")
+        doc = parse(text)
+        self.assertNotIn("code", [u.kind for u in doc.units])
+        texts = unit_texts(doc)
+        self.assertIn("A second paragraph of the note.", texts)
+        self.assertEqual(texts[-1], "After the notes.")
+        assert_tiling(self, doc)
+
+
+class ReferenceTest(unittest.TestCase):
+    def flagged(self, text: str) -> list[str]:
+        doc = parse(text)
+        assert_tiling(self, doc)
+        return [doc.unit_text(u.id) for u in doc.units if u.reference]
+
+    def test_headings_in_several_languages_and_forms(self) -> None:
+        for heading in ("## References", "## 7. REFERENCES", "## _Bibliografia_", "### Literatur:",
+                        "## Références", "## IV. Bibliography", "## External links", "## Collegamenti esterni",
+                        "## Referencias", "Bibliography\n------------"):
+            with self.subTest(heading=heading):
+                flagged = self.flagged(f"# Doc\n\nBody sentence.\n\n{heading}\n\n- Smith, J., A book, 2020.\n")
+                self.assertEqual(flagged, ["Smith, J., A book, 2020."])
+
+    def test_non_reference_headings(self) -> None:
+        for heading in ("## API reference", "## Reference implementation", "## Notes", "## Note",
+                        "## Sources of error", "## A references"):
+            with self.subTest(heading=heading):
+                self.assertEqual(self.flagged(f"# Doc\n\n{heading}\n\nOrdinary content here.\n"), [])
+
+    def test_subsections_inherit_and_siblings_do_not(self) -> None:
+        text = ("# Doc\n\nIntro.\n\n## References\n\nEntry one.\n\n### Primary sources\n\nEntry two.\n\n"
+                "## Appendix\n\nContent again.\n")
+        doc = parse(text)
+        self.assertEqual([doc.unit_text(u.id) for u in doc.units if u.reference], ["Entry one.", "Entry two."])
+        self.assertEqual([s.title for s in doc.sections if s.reference], ["References", "Primary sources"])
+
+    def test_latex_bibliography(self) -> None:
+        text = ("Body sentence.\n\n\\begin{thebibliography}{9}\n\n\\bibitem{a} A. Author. Title. 2020.\n\n"
+                "\\end{thebibliography}\n\nAfter it.\n\n\\addbibresource{refs.bib}\n\\printbibliography\n")
+        flagged = self.flagged(text)
+        self.assertIn("\\bibitem{a} A. Author.", flagged)
+        self.assertIn("\\addbibresource{refs.bib}\n\\printbibliography", flagged)
+        self.assertNotIn("After it.", flagged)
+        self.assertNotIn("Body sentence.", flagged)
+
+    def test_custom_headings_replace_builtin(self) -> None:
+        settings = SkimSettings()
+        resources = resolve_language("en", settings.languages)
+        doc = parse_document("## Sources cited\n\nEntry.\n\n## References\n\nOther.\n", resources,
+                             TokenEstimator(4.0), reference_headings=["Sources cited"])
+        self.assertEqual([doc.unit_text(u.id) for u in doc.units if u.reference], ["Entry."])
+
+    def test_normalise_heading(self) -> None:
+        self.assertEqual(normalise_heading("7. **REFERENCES**:"), "references")
+        self.assertEqual(normalise_heading("2.1 Bibliografía"), "bibliografia")
+        self.assertEqual(normalise_heading("A) Fonti"), "fonti")
+        self.assertEqual(normalise_heading("Weblinks\\:"), "weblinks")
 
 
 if __name__ == "__main__":

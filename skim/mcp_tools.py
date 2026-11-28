@@ -122,7 +122,9 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
                 with 'However', 'This'... when the sentence before it is cut.
             lexical_weight: Bonus for rare terms, numbers and proper nouns (0 = off).
             atomic_policies: Per block kind ('code', 'table', 'math', 'html',
-                'image', 'front_matter'): 'keep', 'drop' or 'select'.
+                'image', 'front_matter') and for 'references' (bibliography,
+                external links and similar sections, cut by default behind one
+                expandable marker): 'keep', 'drop' or 'select'.
             language: Language code such as 'en' or 'it' (default: detected).
             input_format: 'markdown' or 'text' (default: from the file extension,
                 markdown for text input).
@@ -185,7 +187,8 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             tau: Topic temperature; absent means pure coverage.
             dependency_penalty: 0 to 1, see skim_condense_text.
             lexical_weight: Bonus for rare terms and numbers.
-            atomic_policies: Per block kind: 'keep', 'drop' or 'select'.
+            atomic_policies: Per block kind, and 'references': 'keep', 'drop'
+                or 'select'.
             language: Language code (default: detected).
             input_format: 'markdown' or 'text'.
 

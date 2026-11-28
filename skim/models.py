@@ -24,6 +24,8 @@ __all__ = [
     "UNIT_KINDS",
     "ATOMIC_KINDS",
     "ATOMIC_POLICIES",
+    "REFERENCES_POLICY_KEY",
+    "POLICY_KEYS",
     "THEME_MODES",
     "CENTROID_SCOPES",
     "RELEVANCE_NORMALIZATIONS",
@@ -53,6 +55,12 @@ UNIT_KINDS: tuple[str, ...] = ("sentence", "list_item") + ATOMIC_KINDS
 
 ATOMIC_POLICIES: tuple[str, ...] = ("keep", "drop", "select")
 """``keep``: always kept; ``drop``: always cut; ``select``: competes like any unit."""
+
+REFERENCES_POLICY_KEY = "references"
+"""Policy key of reference material (bibliographies, link lists), whatever the unit kind."""
+
+POLICY_KEYS: tuple[str, ...] = ATOMIC_KINDS + (REFERENCES_POLICY_KEY,)
+"""Keys accepted in :attr:`SelectionParams.atomic_policies`."""
 
 THEME_MODES: tuple[str, ...] = ("document", "section", "query", "mixed")
 CENTROID_SCOPES: tuple[str, ...] = ("document", "section")
@@ -102,6 +110,8 @@ class Section:
         heading_end: Offset one past the heading text (a setext heading
             includes its underline; the final newline is excluded).
         children: Identifiers of the child sections, in document order.
+        reference: True for a reference section (bibliography, external
+            links...) or a subsection of one.
     """
 
     id: int
@@ -112,6 +122,7 @@ class Section:
     heading_start: int | None = None
     heading_end: int | None = None
     children: list[int] = field(default_factory=list)
+    reference: bool = False
 
 
 @dataclass
@@ -152,6 +163,9 @@ class Unit:
         tokens: Estimated token count of the original slice.
         dependent: True when the unit opens with a connective or an anaphoric
             pronoun and so leans on the unit before it.
+        reference: True for reference material: a unit of a reference section
+            or of a LaTeX bibliography block. It follows the ``references``
+            policy, whatever its kind.
     """
 
     id: int
@@ -163,6 +177,7 @@ class Unit:
     embed_text: str
     tokens: int
     dependent: bool = False
+    reference: bool = False
 
     @property
     def atomic(self) -> bool:
@@ -283,6 +298,7 @@ def _default_atomic_policies() -> dict[str, str]:
         "html": "select",
         "image": "keep",
         "front_matter": "drop",
+        REFERENCES_POLICY_KEY: "drop",
     }
 
 
@@ -306,7 +322,9 @@ class SelectionParams:
         lexical_weight: Weight of the lexical bonus (rare terms, numbers, proper
             nouns); 0 disables it.
         relevance_normalization: ``"zscore"`` or ``"rank"``.
-        atomic_policies: Policy per atomic kind (see :data:`ATOMIC_POLICIES`).
+        atomic_policies: Policy per atomic kind, plus ``references`` for
+            reference material (see :data:`ATOMIC_POLICIES` and
+            :data:`POLICY_KEYS`).
     """
 
     theme_mode: str | None = None
@@ -362,8 +380,8 @@ class SelectionParams:
                 f"got '{self.relevance_normalization}'."
             )
         for kind, policy in self.atomic_policies.items():
-            if kind not in ATOMIC_KINDS:
-                raise ParameterError(f"Unknown atomic kind '{kind}', expected one of {ATOMIC_KINDS}.")
+            if kind not in POLICY_KEYS:
+                raise ParameterError(f"Unknown policy key '{kind}', expected one of {POLICY_KEYS}.")
             if policy not in ATOMIC_POLICIES:
                 raise ParameterError(f"Unknown policy '{policy}' for '{kind}', expected one of {ATOMIC_POLICIES}.")
         self.budget.validate()

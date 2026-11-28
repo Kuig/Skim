@@ -275,6 +275,13 @@ class SyntheticSectionTest(unittest.TestCase):
         self.assertTrue(all(analysis.document.sections[b.section_id].synthetic for b in analysis.blocks))
         self.assertEqual(analysis.real_section_of(0), 1)
 
+    def test_reference_section_is_never_split(self) -> None:
+        entries = "\n\n".join(f"Author {i}. Title {i}. Journal {i}. Year {2000 + i}." for i in range(12))
+        settings = make_settings(segmentation={"max_section_tokens": 20, "min_section_units": 3})
+        analysis = analyze_text(f"# Doc\n\nBody.\n\n## References\n\n{entries}\n", settings=settings)
+        self.assertFalse(any(s.synthetic for s in analysis.document.sections))
+        self.assertFalse(any("References" in w for w in analysis.warnings))
+
     def test_small_sections_are_untouched(self) -> None:
         analysis = analyze_text("# A\n\nOne. Two.\n\n# B\n\nThree.")
         self.assertFalse(any(s.synthetic for s in analysis.document.sections))

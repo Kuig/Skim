@@ -51,6 +51,7 @@ A model name is matched exactly, then without its `:tag`, then by the longest pr
 | `max_section_tokens` | `1200` | A section's own content above this size is split into synthetic sections. |
 | `min_section_units` | `3` | Smallest synthetic section, in units. |
 | `split_list_items` | `true` | Split each list item into sentences, like a paragraph; `false` keeps every item as one unit. |
+| `reference_headings` | `null` | Heading titles that mark a reference section (its subsections included). `null` uses the built-in list, matched in every language: References, Bibliography, Works cited, Sources, See also, External links, Further reading and their Italian, French, German, Spanish and Portuguese equivalents (Bibliografia, Riferimenti, Fonti, Collegamenti esterni, Einzelnachweise, Weblinks...). A list replaces it. Titles are compared ignoring case, accents, a leading section number (`7.`, `IV.`), inline markup and a final colon; "Notes" is not in the list. |
 
 ## `languages.<code>`
 
@@ -77,9 +78,11 @@ Defaults of the selection parameters. Each can also be passed per call (CLI flag
 | `dependency_penalty` | `0.3` | Factor `p` removed from the gain of a dependent unit whose predecessor is cut. |
 | `lexical_weight` | `0.0` | Weight of the bonus for rare terms, numbers and capitalised words. |
 | `relevance_normalization` | `"zscore"` | `zscore` or `rank`. |
-| `atomic_policies` | see below | `keep`, `drop` or `select` per atomic block kind. |
+| `atomic_policies` | see below | `keep`, `drop` or `select` per atomic block kind, and for `references`. |
 
-Default policies: `code`, `table`, `math` and `html` are `select`; `image` is `keep`; `front_matter` is `drop`.
+Default policies: `code`, `table`, `math` and `html` are `select`; `image` is `keep`; `front_matter` and `references` are `drop`.
+
+`references` applies to reference material whatever its kind: every unit of a reference section (see `segmentation.reference_headings`), the content of a LaTeX `thebibliography` environment, and paragraphs made only of bibliography commands (`\printbibliography`, `\addbibresource{…}`...). With `drop` it is cut behind one marker that can be expanded, and stays out of the coverage: it has weight 0, does not move the document centroid, does not count towards `min_coverage`, and reports residual 0.
 
 ## `state`
 

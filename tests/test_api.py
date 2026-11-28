@@ -227,6 +227,38 @@ class AtomicPolicyTest(ApiTestCase):
         self.assertEqual(result.text, self.TEXT)
 
 
+class ReferencePolicyTest(ApiTestCase):
+    ENTRIES = "\n".join(f"- Author {i}, Title of work number {i}, Journal {i}, {2000 + i}." for i in range(30))
+    TEXT = (DOC + "\n## References\n\n" + ENTRIES + "\n")
+
+    def test_dropped_by_default_outside_coverage(self) -> None:
+        for implementation in backends():
+            with self.subTest(implementation=implementation):
+                result = self.run_condense(self.TEXT, implementation=implementation,
+                                           params=SelectionParams(budget=BudgetSpec(min_coverage=0.93)))
+                refs = [u for u in result.units if u.section_path and "References" in
+                        [s.title for s in result.sections if s.id in u.section_path]]
+                self.assertEqual(len(refs), 30)
+                self.assertTrue(all(not u.kept and u.weight == 0 and u.residual == 0 for u in refs))
+                self.assertGreaterEqual(result.report.coverage, 0.93)
+                group = next(g for g in result.groups if refs[0].id in g.unit_ids)
+                self.assertEqual(set(g.id for g in result.groups if set(g.unit_ids) & {u.id for u in refs}), {group.id})
+                self.assertEqual(group.residual_max, 0)
+                self.assertIn("## References\n\n", result.text)
+                hidden = expand(result.result_id, [group.id], store=self.store)[group.id]
+                self.assertTrue(self.ENTRIES.endswith(hidden.strip()))
+                self.assertIn("30 list items", group.marker)
+                self.assert_extractive(self.TEXT, result)
+
+    def test_select_brings_them_back(self) -> None:
+        params = SelectionParams(atomic_policies={"references": "select"}, budget=BudgetSpec(min_coverage=1.0))
+        result = self.run_condense(self.TEXT, params=params)
+        self.assertTrue(result.report.unchanged)
+        params = build_params(make_settings(), min_coverage=0.5, atomic_policies={"references": "keep"})
+        result = self.run_condense(self.TEXT, params=params)
+        self.assertIn(self.ENTRIES, result.text)
+
+
 class EdgeCaseTest(ApiTestCase):
     def test_unchanged_when_within_budget(self) -> None:
         result = self.run_condense(params=SelectionParams(budget=BudgetSpec(max_tokens=100_000)))

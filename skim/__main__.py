@@ -178,7 +178,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--lexical-weight", type=float, help="Weight of the bonus for rare terms and numbers.")
     parser.add_argument("--relevance-normalization", choices=("zscore", "rank"), help="Normalisation of adherence.")
     parser.add_argument("--policy", action="append", metavar="KIND=POLICY",
-                        help="Atomic block policy, e.g. code=keep or table=drop (repeatable).")
+                        help="Block policy, e.g. code=keep, table=drop or references=select (repeatable).")
     parser.add_argument("--language", help="Language code (default: detected).")
     parser.add_argument("--input-format", choices=("markdown", "text"), help="Input format (default: from extension).")
     parser.add_argument("--output", help="Write the result to this file instead of standard output.")

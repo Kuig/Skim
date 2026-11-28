@@ -31,10 +31,11 @@ Adherence is normalised within the document (z-scores, or ranks with `--relevanc
 - `--dependency-penalty` (default 0.3) discourages keeping a sentence that opens with "However", "This", "Inoltre"... when the sentence before it is cut, which would leave it dangling.
 - `--lexical-weight 0.5` adds a bonus for rare terms, numbers and capitalised names, a partial remedy for embeddings' blindness to details.
 - `--policy code=keep`, `--policy table=drop`: per block kind, `keep` always keeps (and counts in the budget), `drop` always cuts, `select` lets the block compete. Atomic blocks are never split.
+- **Reference sections are cut by default.** Sections titled References, Bibliography, External links, See also and the like (in several languages), and LaTeX bibliographies, become one marker under their heading. They are left out of the coverage, so they cost nothing and do not dilute the coverage target. To include them, use `--policy references=select` (they compete like prose) or `references=keep`. To expand them later, use the marker.
 
 ## Find what was lost
 
-Every cut unit has a **residual**: 1 minus its similarity to the best kept unit of its section (1 when nothing in its section was kept). Every cut group reports the maximum and mean residual of its units.
+Every cut unit has a **residual**: 1 minus its similarity to the best kept unit of its section (1 when nothing in its section was kept). `drop` blocks (front matter, reference sections) are outside the coverage and report residual 0, so they never rank among the worst losses. Every cut group reports the maximum and mean residual of its units.
 
 - An LLM using the MCP tool asks for `structured=True`, sorts groups by `residual_max`, and calls `skim_expand_groups` on the worst ones.
 - In the GUI, the residual heatmap highlights poorly represented cut text; the weighted option multiplies by the topic weight, so only losses that matter for the chosen topic stand out. In the condensed view the markers take their group's residual.
@@ -45,5 +46,6 @@ Every cut unit has a **residual**: 1 minus its similarity to the best kept unit 
 - **Details are not guaranteed.** A cut sentence that repeats the topic of a kept one but changes a number, a negation or an exception is considered covered. Check high-residual groups, and use the lexical bonus when figures matter.
 - **Coverage stops at section boundaries.** A sentence can only be represented by its own section, so duplicates across sections are both kept. Long sections and documents without headings are split into synthetic sections first.
 - **Token counts are estimates**: characters divided by a per-language factor, not a tokenizer count.
-- **Sentence splitting is rule-based.** It merges a sentence that starts with a lower-case word into the previous one, splits after an abbreviation missing from the list when a capitalised word follows (`Gen. Motors`), does not split after a single initial (`... Malcolm X. Then`), splits after `etc.` followed by a proper noun, and ignores line breaks without final punctuation. Lists and headings inside blockquotes are read as prose.
+- **Sentence splitting is rule-based.** It merges a sentence that starts with a lower-case word into the previous one, splits after an abbreviation missing from the list when a capitalised word follows (`Gen. Motors`), does not split after a single initial (`... Malcolm X. Then`), splits after `etc.` followed by a proper noun, and ignores line breaks without final punctuation. It never splits inside parentheses, square brackets or double quotes (up to 600 characters), so a quotation of several sentences is kept or cut whole. Lists and headings inside blockquotes are read as prose.
+- **Reference sections are recognised by their heading only.** A bibliography under an unusual title, or none, competes as prose. Add its title to `segmentation.reference_headings`.
 - **List items** are split into sentences, so part of an item can be cut. With `segmentation.split_list_items` set to `false` (or the GUI's "Split list items" box unticked) every item is kept or cut whole.

@@ -167,6 +167,7 @@ def prepare_analysis(
     doc = parse_document(
         text, resources, estimator, input_format=fmt,
         split_list_items=settings.segmentation.split_list_items,
+        reference_headings=settings.segmentation.reference_headings,
     )
     if client is None:
         apply_to_client(settings.embedding)

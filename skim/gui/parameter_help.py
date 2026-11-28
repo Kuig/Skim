@@ -5,6 +5,8 @@ The keys are the widget keys used in ``app.py``.
 """
 from __future__ import annotations
 
+from skim.models import REFERENCES_POLICY_KEY
+
 __all__ = ["HELP", "TAU_OFF_NOTE", "policy_help"]
 
 HELP: dict[str, str] = {
@@ -148,6 +150,17 @@ _POLICY_HELP = (
 )
 
 
+_REFERENCES_HELP = (
+    "How reference material is treated: sections titled References, Bibliography, External links, "
+    "See also and the like (in several languages, subsections included) and LaTeX bibliography blocks.\n\n"
+    "- **drop** (default): always cut, behind one expandable marker, and left out of the coverage.\n"
+    "- **select**: its units compete with the others.\n"
+    "- **keep**: always kept, and counted in the budget."
+)
+
+
 def policy_help(kind: str) -> str:
-    """Tooltip of the policy control of an atomic block kind such as ``code``."""
+    """Tooltip of the policy control of an atomic block kind such as ``code``, or of ``references``."""
+    if kind == REFERENCES_POLICY_KEY:
+        return _REFERENCES_HELP
     return _POLICY_HELP.format(kind=kind.replace("_", " "))

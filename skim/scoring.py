@@ -18,6 +18,10 @@ coverage universe average 1; without ``tau`` every weight is 1 (pure
 coverage). ``drop`` blocks have weight 0: they are never kept and do not count
 in ``F(V)``.
 
+**Policies.** Reference material (units the parser flags as ``reference``)
+follows the ``references`` policy, ``drop`` by default, whatever its kind;
+other atomic blocks follow their kind's policy; prose is ``select``.
+
 **Lexical bonus.** Prose units only (sentences and list items). For each word
 of the unit's embedding text: 1 for a token holding a digit, 0.5 for a
 capitalised word that is not the first word, else, for words of at least 4
@@ -38,7 +42,7 @@ import statistics
 from dataclasses import dataclass
 
 from skim.analysis import AnalysisData
-from skim.models import ATOMIC_KINDS, SelectionParams
+from skim.models import ATOMIC_KINDS, REFERENCES_POLICY_KEY, SelectionParams
 
 __all__ = ["Scores", "compute_scores", "unit_policy"]
 
@@ -73,8 +77,15 @@ class Scores:
         return [i for i, p in enumerate(self.policy) if p != "drop"]
 
 
-def unit_policy(kind: str, params: SelectionParams) -> str:
-    """Policy of a unit kind: atomic kinds follow the settings, prose is ``select``."""
+def unit_policy(kind: str, params: SelectionParams, reference: bool = False) -> str:
+    """Policy of a unit.
+
+    Reference material follows the ``references`` policy whatever its kind
+    (``drop`` when the key is absent); otherwise atomic kinds follow their own
+    policy (``select`` when absent) and prose is ``select``.
+    """
+    if reference:
+        return params.atomic_policies.get(REFERENCES_POLICY_KEY, "drop")
     if kind in ATOMIC_KINDS:
         return params.atomic_policies.get(kind, "select")
     return "select"
@@ -93,7 +104,7 @@ def compute_scores(analysis: AnalysisData, params: SelectionParams, query: str |
     """
     doc = analysis.document
     mode = params.effective_theme_mode(query)
-    policy = [unit_policy(u.kind, params) for u in doc.units]
+    policy = [unit_policy(u.kind, params, u.reference) for u in doc.units]
     universe = [i for i, p in enumerate(policy) if p != "drop"]
     cosine = _topic_cosines(analysis, params, query, mode, universe)
     relevance = _normalise(cosine, params.relevance_normalization)
