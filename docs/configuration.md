@@ -20,7 +20,7 @@ Settings are read from `config.json`: the path given with `--config`, else `conf
 | `max_reported_context` | `8192` | Largest context taken from the provider for a model without a profile. Providers often report the whole window of the architecture (`embeddinggemma-2:270m` reports 262144), and Ollama reserves memory for all of `num_ctx`, so a larger value is capped. |
 | `models` | see below | Per-model profiles. |
 
-For Ollama every request carries `truncate: false`, `keep_alive`, the model context as `num_ctx`, and `num_gpu: 0` on the `cpu` device. Other providers receive none of these options.
+For Ollama every request carries `truncate: false`, `keep_alive`, the model context as `num_ctx` and as `num_batch`, and `num_gpu: 0` on the `cpu` device. Ollama embeds each input in one batch, so with its default `num_batch` of 2048 a longer input would be refused whatever `num_ctx` says. Other providers receive none of these options.
 
 ### `embedding.models.<name>`
 

@@ -6,7 +6,9 @@ model's document or query prefix, written here because the client adds none.
 
 For Ollama every request carries ``truncate: False``, the configured
 ``keep_alive``, the model context as ``context_size`` (sent as ``num_ctx``)
-and, on the ``cpu`` device, ``num_gpu: 0``. These travel with each call and are
+and as ``num_batch`` (Ollama embeds each input in one batch, so an input
+longer than ``num_batch`` is refused whatever ``num_ctx`` says) and, on the
+``cpu`` device, ``num_gpu: 0``. These travel with each call and are
 never registered provider-wide, so a chat model used by the same process keeps
 its own options. Other providers receive no model options.
 
@@ -177,13 +179,19 @@ class Embedder:
         return self.settings.device if self.settings.provider == "ollama" else "n/a"
 
     def request_options(self) -> dict[str, Any]:
-        """Return the ``extra_options`` sent with every embedding request."""
+        """Return the ``extra_options`` sent with every embedding request.
+
+        Ollama embeds each input in a single batch, so ``num_batch`` is raised
+        to the context: with its default of 2048 any longer input is refused,
+        whatever ``num_ctx`` says.
+        """
         if self.settings.provider != "ollama":
             return {}
         options: dict[str, Any] = {
             "truncate": False,
             "keep_alive": self.settings.keep_alive,
             "context_size": self.profile.context_tokens,
+            "num_batch": self.profile.context_tokens,
         }
         if self.settings.device == "cpu":
             options["num_gpu"] = 0

@@ -41,7 +41,8 @@ class OptionsTest(unittest.TestCase):
         embedder.embed_query("q", EST)
         self.assertEqual(client.call_count, 3)
         for _kind, _texts, options in client.calls:
-            self.assertEqual(options, {"truncate": False, "keep_alive": "30s", "context_size": 8192, "num_gpu": 0})
+            self.assertEqual(options, {"truncate": False, "keep_alive": "30s", "context_size": 8192,
+                                       "num_batch": 8192, "num_gpu": 0})
 
     def test_gpu_and_threads(self) -> None:
         embedder, _client = make(device="gpu", num_thread=4)
@@ -270,6 +271,7 @@ class ReportedContextTest(unittest.TestCase):
         self.assertFalse(embedder.profile_found)
         self.assertEqual(embedder.profile.context_tokens, 4096)
         self.assertEqual(embedder.request_options()["context_size"], 4096)
+        self.assertEqual(embedder.request_options()["num_batch"], 4096)
         self.assertIn("context of 4096 tokens (as reported by 'ollama')", embedder.profile_warning())
 
     def test_reported_context_is_capped(self) -> None:
