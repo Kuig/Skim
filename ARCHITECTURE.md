@@ -8,7 +8,7 @@ Selection maximises a weighted facility-location coverage,
 
     F(S) = sum_i w(i) * max_{j in S} sim(i, j)
 
-where `S` is the set of kept units, `sim` the cosine similarity of their embeddings clipped to `[0, 1]`, and `w(i)` a topic weight. Every cut unit should be represented by a kept one; the weight says how much that matters. Uniform weights give pure coverage, weights concentrated on a topic give topical condensation that is still diverse within the topic.
+where `S` is the set of kept units, `sim` the cosine similarity of their embeddings clipped to `[0, 1]`, and `w(i)` a topic weight. Every cut unit should be represented by a kept one; the weight says how much that matters. A large table or code block is represented in the sum by pieces of itself (groups of rows or lines, each with the block's weight), while it is still kept or cut whole. Uniform weights give pure coverage, weights concentrated on a topic give topical condensation that is still diverse within the topic.
 
 The work is split in two phases with very different costs. The **analysis** parses the text and embeds every unit (seconds to minutes on CPU). The **selection** scores, chooses and renders (milliseconds to about a second) and can be repeated with any parameters on the same analysis.
 
@@ -18,7 +18,7 @@ The work is split in two phases with very different costs. The **analysis** pars
 
 `skim.embedding` turns unit texts into vectors through UnifiedAiClient. It writes the model's document and query prefixes, sends one `get_embeddings()` call per batch with per-call options (device, `keep_alive`, context size as both `num_ctx` and `num_batch`, `truncate: False`), isolates units close to the context limit, and when a batch overflows retries its inputs one by one to find the culprit, which it either reports or embeds in pieces and averages. It also owns the optional sidecar cache of embeddings.
 
-`skim.analysis` runs the expensive phase: parse, embed, normalise, call `skim.segmentation` to carve synthetic sections out of documents without headings or out of oversized sections (TextTiling-style valleys of similarity between consecutive units), and build one **coverage block** per leaf section with its pairwise similarity matrix. `AnalysisData` is the reusable result; it also embeds and caches query vectors on demand.
+`skim.analysis` runs the expensive phase: parse, embed, normalise, call `skim.segmentation` to carve synthetic sections out of documents without headings or out of oversized sections (TextTiling-style valleys of similarity between consecutive units), and build one **coverage block** per leaf section with its similarity matrix. The matrix has one column per unit of the section (the candidates) and one row per client, what has to be represented: every unit, except that a table or code block longer than `segmentation.atomic_chunk_tokens` is replaced by its **coverage pieces** from `skim.subunits`, embedded with the units in the same requests. A piece is fully covered by its own block, and any client sees a block with pieces through the best of the block and its pieces. `AnalysisData` is the reusable result; it also embeds and caches query vectors on demand.
 
 `skim.vector_ops` holds the two interchangeable backends, pure Python and numpy, for the handful of operations the other modules need (normalisation, block similarities, centroids, the vectorised marginal gains of a block and the cover update).
 
@@ -38,6 +38,7 @@ The interfaces sit on top: `skim.__main__` (argparse CLI, which also launches th
 - **Exact reversibility.** Expanding every group gives the original back character for character. No whitespace is normalised, line endings included.
 - **The ceiling holds.** With `ratio` or `max_tokens`, the estimated tokens of the rendered text never exceed the budget. Selection tracks the rendered length exactly, counting marker ids at their largest possible width.
 - **Coverage stays local.** A unit can only be represented by units of its own leaf section. Adherence may still refer to the whole document or a query.
+- **Units stay whole.** Coverage pieces exist only as rows of the coverage matrices; candidates, costs, markers and output are always whole units. Without pieces in a section its matrix is the square similarity of its units.
 - **`drop` is outside the universe.** A `drop` unit (front matter and reference material by default) has weight 0, is not in `F(V)`, does not enter centroids and reports residual 0. The coverage target therefore measures only content that could be kept.
 - **Selection never embeds.** Everything after `prepare_analysis()` reuses its vectors; only a query not seen before costs one embedding.
 - **Same choices on both backends.** Every comparison that decides an outcome is rounded to a fixed number of decimals, and ties go to the earliest unit.

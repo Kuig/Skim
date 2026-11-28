@@ -57,7 +57,8 @@
         "max_section_tokens": 1200,
         "min_section_units": 3,
         "split_list_items": true,
-        "reference_headings": null
+        "reference_headings": null,
+        "atomic_chunk_tokens": 40
     },
     "languages": {
         "en": {

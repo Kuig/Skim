@@ -2,7 +2,10 @@
 
 Objective: ``F(S) = sum_i w(i) * max_{j in S, same block} sim(i, j)`` over the
 coverage universe (every unit except ``drop`` blocks). ``keep`` blocks are in
-``S`` from the start; ``drop`` blocks never are.
+``S`` from the start; ``drop`` blocks never are. The sum runs over the
+**clients** of each block: every unit, except that a large table or code
+block is represented by its coverage pieces, each with the block's weight
+(see :mod:`skim.analysis`). The candidates ``j`` are always whole units.
 
 At each step the candidate with the highest ratio is taken::
 
@@ -39,7 +42,9 @@ The **full greedy order** (no ceiling, every candidate taken) gives every
 unit its rank, its coverage score (weighted gain when taken) and its combined
 score (ratio when taken); ``keep`` blocks get the gain they bring when added
 at the start, in document order. Residuals compare each unit with the kept
-units of its block.
+units of its block; a block with coverage pieces reports the mean residual of
+its pieces, and as representative the kept unit that covers them best on
+average.
 """
 from __future__ import annotations
 
@@ -126,9 +131,9 @@ class _Greedy:
         self.n = n
         self.kept = [p == "keep" for p in scores.policy]
         self.candidate = [p == "select" for p in scores.policy]
-        self.block_weights = [[scores.weights[u] for u in b.unit_ids] for b in analysis.blocks]
-        self.cover = [[0.0] * len(b.unit_ids) for b in analysis.blocks]
-        self.total_weight = sum(scores.weights)
+        self.block_weights = [[scores.weights[u] for u in b.client_units] for b in analysis.blocks]
+        self.cover = [[0.0] * len(b.client_units) for b in analysis.blocks]
+        self.total_weight = sum(sum(weights) for weights in self.block_weights)
         self.value = 0.0
         self.initial_gain = [0.0] * n
         for unit in range(n):
@@ -380,9 +385,12 @@ def residuals(
     A kept unit has residual 0 and no representative. A cut unit has residual
     ``1 - max sim`` over the kept units of its block, and that unit as its
     representative (the earliest on ties); with nothing kept in its block the
-    residual is 1 and there is no representative. A ``drop`` unit (flagged in
-    ``dropped``) is outside the coverage universe: residual 0, no
-    representative, since there is nothing the selection could recover.
+    residual is 1 and there is no representative. A unit represented by
+    coverage pieces takes the mean over its pieces of ``1 - max sim``, and as
+    representative the kept unit with the highest mean similarity to its
+    pieces. A ``drop`` unit (flagged in ``dropped``) is outside the coverage
+    universe: residual 0, no representative, since there is nothing the
+    selection could recover.
     """
     n = len(analysis.document.units)
     residual = [0.0] * n
@@ -390,28 +398,45 @@ def residuals(
     backend = analysis.backend
     for block in analysis.blocks:
         kept_local = [k for k, u in enumerate(block.unit_ids) if kept[u]]
-        for local, unit in enumerate(block.unit_ids):
+        rows: dict[int, list[int]] = {}
+        for row, unit in enumerate(block.client_units):
+            rows.setdefault(unit, []).append(row)
+        for unit, own_rows in rows.items():
             if kept[unit] or (dropped is not None and dropped[unit]):
                 continue
-            best_value = -1.0
-            best_unit: int | None = None
-            for k in kept_local:
-                value = round(backend.block_value(block.similarity, local, k), DECISION_DIGITS)
-                if value > best_value:
-                    best_value, best_unit = value, block.unit_ids[k]
-            if best_unit is None:
+            if not kept_local:
                 residual[unit] = 1.0
+                continue
+            best_value = -1.0
+            best_local = kept_local[0]
+            for k in kept_local:
+                value = sum(backend.block_value(block.similarity, row, k) for row in own_rows) / len(own_rows)
+                rounded = round(value, DECISION_DIGITS)
+                if rounded > best_value:
+                    best_value, best_local = rounded, k
+            covered_by[unit] = block.unit_ids[best_local]
+            if len(own_rows) == 1:
+                residual[unit] = 1.0 - backend.block_value(block.similarity, own_rows[0], best_local)
             else:
-                residual[unit] = 1.0 - backend.block_value(block.similarity, local, analysis.local_index[best_unit])
-                covered_by[unit] = best_unit
+                losses = [1.0 - max(backend.block_value(block.similarity, row, k) for k in kept_local)
+                          for row in own_rows]
+                residual[unit] = sum(losses) / len(losses)
     return residual, covered_by
 
 
 def coverage_fraction(analysis: AnalysisData, scores: Scores, kept: list[bool]) -> float:
-    """``F(S)/F(V)`` for a selection, rounded to the decision precision; 1 when the universe has no weight."""
-    total = sum(scores.weights)
+    """``F(S)/F(V)`` for a selection, rounded to the decision precision; 1 when the universe has no weight.
+
+    A unit represented by coverage pieces counts once per piece, and its
+    residual is the mean over its pieces, so ``F`` is the sum over clients.
+    """
+    clients = [0] * len(analysis.document.units)
+    for block in analysis.blocks:
+        for unit in block.client_units:
+            clients[unit] += 1
+    total = sum(w * c for w, c in zip(scores.weights, clients))
     if total <= 0:
         return 1.0
     residual, _ = residuals(analysis, kept)
-    value = sum(w * (1.0 - r) for w, r in zip(scores.weights, residual))
+    value = sum(w * c * (1.0 - r) for w, c, r in zip(scores.weights, clients, residual))
     return round(min(1.0, value / total), DECISION_DIGITS)

@@ -185,6 +185,11 @@ class SegmentationSettings:
             (bibliography, external links...), compared after normalisation
             (case, accents, numbering, markup and a final colon ignored);
             ``None`` uses the built-in multilingual list.
+        atomic_chunk_tokens: Tables and code blocks longer than this are
+            represented in the coverage by pieces of about this size (rows or
+            lines), so a large block weighs as much as the text it holds. The
+            block is still kept or cut whole. ``0`` treats every block as one
+            unit of coverage.
     """
 
     default_language: str = "en"
@@ -192,6 +197,7 @@ class SegmentationSettings:
     min_section_units: int = 3
     split_list_items: bool = True
     reference_headings: list[str] | None = None
+    atomic_chunk_tokens: int = 40
 
 
 @dataclass
@@ -393,6 +399,11 @@ class SkimSettings:
         if not isinstance(seg.split_list_items, bool):
             raise ConfigurationError(
                 f"segmentation.split_list_items must be true or false, got {seg.split_list_items!r}."
+            )
+        if isinstance(seg.atomic_chunk_tokens, bool) or not isinstance(seg.atomic_chunk_tokens, int) \
+                or seg.atomic_chunk_tokens < 0:
+            raise ConfigurationError(
+                f"segmentation.atomic_chunk_tokens must be a non-negative integer, got {seg.atomic_chunk_tokens!r}."
             )
         if seg.reference_headings is not None and (
             not isinstance(seg.reference_headings, list)

@@ -3,6 +3,8 @@
 Two interchangeable backends implement the few operations Skim needs:
 normalising vectors, cosine similarities, centroids, and the inner loop of the
 greedy selection (marginal gains of every candidate of a block, cover update).
+A coverage block has one row per client (what has to be represented) and one
+column per candidate (what can be kept); without coverage pieces it is square.
 ``implementation: auto`` uses numpy when it is installed, ``python`` forces the
 pure-Python backend, and ``numpy`` requires numpy and fails clearly without it.
 
@@ -56,6 +58,31 @@ class VectorBackend(Protocol):
 
     def similarity_block(self, matrix: Any, ids: list[int]) -> Any:
         """Clipped cosine similarities among the rows ``ids`` (a square block)."""
+        ...
+
+    def coverage_block(
+        self,
+        matrix: Any,
+        ids: list[int],
+        pieces: Any,
+        clients: list[tuple[int, int | None]],
+        local_pieces: dict[int, list[int]],
+    ) -> Any:
+        """Clients-by-candidates similarities of a block with coverage pieces.
+
+        Args:
+            matrix: Unit vectors.
+            ids: Candidate units (columns).
+            pieces: Piece vectors.
+            clients: One ``(candidate position, piece row or None)`` per
+                client row: a piece of that candidate, or the candidate itself.
+            local_pieces: Piece rows of every candidate that has pieces.
+
+        Entry ``(c, j)`` is 1 when client ``c`` is candidate ``j`` or one of
+        its pieces (0 for a unit whose vector is zero); otherwise the clipped
+        cosine of the client's vector with candidate ``j``, raised to the best
+        clipped cosine with ``j``'s pieces when ``j`` has any.
+        """
         ...
 
     def block_value(self, block: Any, i: int, j: int) -> float:
@@ -148,16 +175,43 @@ class PythonBackend:
                 total[k] += row[k]
         return self.normalize([x / len(ids) for x in total])
 
+    def coverage_block(
+        self,
+        matrix: list[list[float]],
+        ids: list[int],
+        pieces: list[list[float]],
+        clients: list[tuple[int, int | None]],
+        local_pieces: dict[int, list[int]],
+    ) -> list[list[float]]:
+        def dot(a: list[float], b: list[float]) -> float:
+            return min(1.0, max(0.0, sum(x * y for x, y in zip(a, b))))
+
+        columns = [matrix[i] for i in ids]
+        block = []
+        for own, piece in clients:
+            vector = matrix[ids[own]] if piece is None else pieces[piece]
+            row = []
+            for j, column in enumerate(columns):
+                if j == own:
+                    row.append(1.0 if piece is not None or any(vector) else 0.0)
+                    continue
+                value = dot(vector, column)
+                for other in local_pieces.get(j, ()):
+                    value = max(value, dot(vector, pieces[other]))
+                row.append(value)
+            block.append(row)
+        return block
+
     def gains(self, block: list[list[float]], weights: list[float], cover: list[float]) -> list[float]:
-        size = len(block)
-        result = [0.0] * size
-        for k in range(size):
+        columns = len(block[0]) if block else 0
+        result = [0.0] * columns
+        for k in range(len(block)):
             w = weights[k]
             if w == 0:
                 continue
             c = cover[k]
             row = block[k]
-            for j in range(size):
+            for j in range(columns):
                 delta = row[j] - c
                 if delta > 0:
                     result[j] += w * delta
@@ -201,6 +255,24 @@ class NumpyBackend:
         block = np.clip(rows @ rows.T, 0.0, 1.0)
         diagonal = (np.abs(rows).sum(axis=1) > 0).astype(np.float64)
         np.fill_diagonal(block, diagonal)
+        return block
+
+    def coverage_block(
+        self,
+        matrix: Any,
+        ids: list[int],
+        pieces: Any,
+        clients: list[tuple[int, int | None]],
+        local_pieces: dict[int, list[int]],
+    ) -> Any:
+        np = self.np
+        rows = np.stack([matrix[ids[own]] if piece is None else pieces[piece] for own, piece in clients])
+        block = np.clip(rows @ matrix[ids].T, 0.0, 1.0)
+        for j, own_pieces in local_pieces.items():
+            best = np.clip(rows @ pieces[own_pieces].T, 0.0, 1.0).max(axis=1)
+            block[:, j] = np.maximum(block[:, j], best)
+        for c, (own, piece) in enumerate(clients):
+            block[c, own] = 1.0 if piece is not None or np.abs(rows[c]).sum() > 0 else 0.0
         return block
 
     def block_value(self, block: Any, i: int, j: int) -> float:

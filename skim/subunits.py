@@ -1,0 +1,82 @@
+"""Coverage pieces of large tables and code blocks.
+
+A table or a code block is kept or cut whole, but as something to be covered
+it is represented by pieces of about ``target_tokens`` each, so that a large
+block weighs in the coverage as much as the text it holds, and a block whose
+rows or lines are already said by the prose around it weighs little.
+
+* **Tables**: body rows (the delimiter row is skipped) are grouped in
+  document order, each group as large as possible within ``target_tokens``;
+  a row longer than that is a group of its own. Every piece starts with the
+  header row, so each row is read with its column names.
+* **Code**: the lines without the fences are grouped the same way. Blank
+  lines never form a piece.
+
+Each piece is cleaned by :func:`~skim.markdown_parser.build_embed_text`, like
+the block itself. A block that fits in one piece, and every other kind, gets
+no pieces: it stays one unit of coverage.
+"""
+from __future__ import annotations
+
+import re
+
+from skim.markdown_parser import build_embed_text
+from skim.tokens import TokenEstimator
+
+__all__ = ["PIECE_KINDS", "coverage_pieces"]
+
+PIECE_KINDS = ("table", "code")
+
+_QUOTE_PREFIX_RE = re.compile(r"^[ \t]*(?:>[ \t]?)+")
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_TABLE_DELIM_RE = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
+
+
+def coverage_pieces(kind: str, raw: str, estimator: TokenEstimator, target_tokens: int) -> list[str]:
+    """Split a table or a code block into coverage pieces.
+
+    Args:
+        kind: Unit kind.
+        raw: The unit's slice of the original text.
+        estimator: Token estimator of the document.
+        target_tokens: Size of a piece; ``0`` disables pieces.
+
+    Returns:
+        The embedding texts of the pieces, or ``[]`` when the block stays one
+        unit of coverage (other kinds, pieces disabled, or a single piece).
+    """
+    if target_tokens <= 0 or kind not in PIECE_KINDS:
+        return []
+    lines = [_QUOTE_PREFIX_RE.sub("", line) for line in raw.splitlines()]
+    if kind == "table":
+        if len(lines) < 2:
+            return []
+        header = lines[0]
+        body = [line for line in lines[1:] if line.strip() and not _TABLE_DELIM_RE.match(line)]
+        groups = _group(body, estimator, target_tokens)
+        texts = [build_embed_text("table", "\n".join([header, *group])) for group in groups]
+    else:
+        if lines and _FENCE_RE.match(lines[0]):
+            lines = lines[1:]
+            if lines and _FENCE_RE.match(lines[-1]) and not lines[-1].strip().strip("`~"):
+                lines = lines[:-1]
+        groups = _group(lines, estimator, target_tokens)
+        texts = [build_embed_text("code", "\n".join(group)) for group in groups]
+    return texts if len(texts) > 1 else []
+
+
+def _group(lines: list[str], estimator: TokenEstimator, target_tokens: int) -> list[list[str]]:
+    """Consecutive lines in groups of about ``target_tokens``; blank-only groups are dropped."""
+    groups: list[list[str]] = []
+    current: list[str] = []
+    size = 0
+    for line in lines:
+        tokens = estimator.count(line.strip())
+        if current and size + tokens > target_tokens:
+            groups.append(current)
+            current, size = [], 0
+        current.append(line)
+        size += tokens
+    if current:
+        groups.append(current)
+    return [group for group in groups if any(line.strip() for line in group)]
