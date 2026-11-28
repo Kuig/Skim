@@ -28,6 +28,7 @@ __all__ = [
     "POLICY_KEYS",
     "THEME_MODES",
     "CENTROID_SCOPES",
+    "THEME_SOURCES",
     "RELEVANCE_NORMALIZATIONS",
     "CUT_LEVELS",
     "SPAN_KINDS",
@@ -64,6 +65,7 @@ POLICY_KEYS: tuple[str, ...] = ATOMIC_KINDS + (REFERENCES_POLICY_KEY,)
 
 THEME_MODES: tuple[str, ...] = ("document", "section", "query", "mixed")
 CENTROID_SCOPES: tuple[str, ...] = ("document", "section")
+THEME_SOURCES: tuple[str, ...] = ("centroid", "text")
 RELEVANCE_NORMALIZATIONS: tuple[str, ...] = ("zscore", "rank")
 CUT_LEVELS: tuple[str, ...] = ("inline", "paragraph", "section", "block")
 SPAN_KINDS: tuple[str, ...] = ("heading", "unit", "glue")
@@ -313,6 +315,11 @@ class SelectionParams:
         mixed_centroid: Centroid blended with the query in ``"mixed"`` mode:
             ``"document"`` or ``"section"``.
         gamma: Weight of the query in ``"mixed"`` mode, in [0, 1].
+        theme_source: How the document and section topic vectors are made:
+            ``"centroid"``, the mean of the unit vectors; ``"text"``, the
+            embedding of each section's text, with the document's as the
+            length-weighted mean of its sections'. ``"text"`` costs one
+            embedding pass over the text the first time it is used.
         tau: Temperature of the topic weights; ``None`` gives uniform weights
             (pure coverage). Smaller values concentrate on the topic.
         budget: Budget mode and value.
@@ -330,6 +337,7 @@ class SelectionParams:
     theme_mode: str | None = None
     mixed_centroid: str = "document"
     gamma: float = 0.5
+    theme_source: str = "centroid"
     tau: float | None = None
     budget: BudgetSpec = field(default_factory=_default_budget)
     cost_exponent: float = 1.0
@@ -364,6 +372,8 @@ class SelectionParams:
         self.effective_theme_mode(query)
         if self.mixed_centroid not in CENTROID_SCOPES:
             raise ParameterError(f"mixed_centroid must be one of {CENTROID_SCOPES}, got '{self.mixed_centroid}'.")
+        if self.theme_source not in THEME_SOURCES:
+            raise ParameterError(f"theme_source must be one of {THEME_SOURCES}, got '{self.theme_source}'.")
         if not 0 <= self.gamma <= 1:
             raise ParameterError(f"gamma must be in [0, 1], got {self.gamma}.")
         if self.tau is not None and self.tau <= 0:

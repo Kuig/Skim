@@ -4,7 +4,9 @@
 returns an :class:`AnalysisData` that the selection phase reuses as is.
 Changing any selection parameter (theme mode, ``tau``, ``gamma``, budget,
 policies, penalties) reuses the same analysis without new embeddings; a new
-query costs exactly one embedding, and a query already seen costs none.
+query costs exactly one embedding, and a query already seen costs none. The
+text themes (``theme_source: text``) are embedded the first time they are
+used, one passage per section, and reused afterwards.
 
 Coverage blocks: a unit can only be represented by units of its own leaf
 section (real or synthetic), so similarities are computed block by block, one
@@ -26,6 +28,7 @@ the square similarity of its units. With pieces:
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -118,6 +121,7 @@ class AnalysisData:
     pieces: list[CoveragePiece] = field(default_factory=list)
     piece_vectors: Any = None
     _query_vectors: dict[str, list[float]] = field(default_factory=dict, repr=False)
+    _passage_vectors: dict[str, list[float]] = field(default_factory=dict, repr=False)
 
     @property
     def provider(self) -> str:
@@ -141,6 +145,59 @@ class AnalysisData:
             raw = self.embedder.embed_query(key, self.estimator)
             self._query_vectors[key] = self.backend.normalize(raw)
         return self._query_vectors[key]
+
+    def text_themes(self, allowed: Collection[int]) -> tuple[dict[int, list[float]], list[float] | None]:
+        """Topic vectors embedded from the text, for ``theme_source: text``.
+
+        Each real section with units in ``allowed`` gets the normalised
+        embedding of its own text: its title and its direct content (synthetic
+        sections included, subsections excluded), without the units outside
+        ``allowed`` (``drop`` blocks). The document vector is the mean of the
+        section vectors weighted by the length of their texts. A passage is
+        embedded at most once per analysis.
+
+        Args:
+            allowed: Units whose text counts (the coverage universe).
+
+        Returns:
+            The vector of every such section, and the document vector
+            (``None`` when no section has allowed units).
+        """
+        doc = self.document
+        keep = set(allowed)
+        members: dict[int, list[int]] = {}
+        for unit in doc.units:
+            if unit.id in keep:
+                members.setdefault(self.real_section_of(unit.id), []).append(unit.id)
+        texts = {section: self._section_text(section, ids) for section, ids in members.items()}
+        missing = [text for text in dict.fromkeys(texts.values()) if text not in self._passage_vectors]
+        if missing:
+            for text, raw in zip(missing, self.embedder.embed_passages(missing, self.estimator)):
+                self._passage_vectors[text] = self.backend.normalize(raw)
+        sections = {section: self._passage_vectors[text] for section, text in texts.items()}
+        if not sections:
+            return {}, None
+        dims = len(next(iter(sections.values())))
+        total = [0.0] * dims
+        for section, vector in sections.items():
+            weight = len(texts[section])
+            for k in range(dims):
+                total[k] += weight * vector[k]
+        return sections, self.backend.normalize(total)
+
+    def _section_text(self, section_id: int, ids: list[int]) -> str:
+        doc = self.document
+        first, last = doc.units[ids[0]].start, doc.units[ids[-1]].end
+        keep = set(ids)
+        title = doc.sections[section_id].title
+        parts = [title + "\n\n"] if title else []
+        for span in doc.spans:
+            if span.end <= first or span.start >= last or span.kind == "heading":
+                continue
+            if span.kind == "unit" and span.ref not in keep:
+                continue
+            parts.append(doc.text[max(span.start, first):min(span.end, last)])
+        return "".join(parts).strip()
 
     def similarity(self, a: int, b: int) -> float:
         """Clipped cosine similarity between any two units, as used for coverage."""

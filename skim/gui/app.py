@@ -130,7 +130,7 @@ def _model_picker(settings: SkimSettings) -> tuple[str, int | None]:
 
 def _selection_widget_keys() -> list[str]:
     """Session keys of every selection control, reset when model defaults are loaded."""
-    return ["theme_mode", "gamma", "mixed_centroid", "use_tau", "tau", "budget_mode", "budget_min_coverage",
+    return ["theme_mode", "gamma", "mixed_centroid", "theme_source", "use_tau", "tau", "budget_mode", "budget_min_coverage",
             "budget_ratio", "budget_tokens", "cost_exponent", "dependency_penalty", "lexical_weight",
             "normalization", *(f"policy_{kind}" for kind in POLICY_KEYS)]
 
@@ -288,6 +288,9 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
                                 key="dependency_penalty", help=HELP["dependency_penalty"])
             lexical = st.slider("Lexical weight", 0.0, 2.0, defaults.lexical_weight, 0.1, key="lexical_weight",
                                 help=HELP["lexical_weight"])
+            source = st.segmented_control("Theme source", ["centroid", "text"],
+                                          default=defaults.theme_source, key="theme_source",
+                                          help=HELP["theme_source"])
             normalization = st.segmented_control("Adherence normalisation", ["zscore", "rank"],
                                                  default=defaults.relevance_normalization, key="normalization",
                                                  help=HELP["normalization"])
@@ -299,6 +302,7 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
             theme_mode=None if theme in (None, "auto") else theme,
             mixed_centroid=centroid or "document",
             gamma=gamma,
+            theme_source=source or "centroid",
             tau=tau,
             budget=budget,
             cost_exponent=cost,

@@ -4,7 +4,12 @@
 centroid of the units of the unit's own (real, titled or root) section;
 ``query``: the query embedding; ``mixed``: ``norm(gamma * q + (1 - gamma) * c)``
 with ``c`` the document or section centroid. Centroids use the units that
-take part in coverage (every unit except ``drop`` blocks).
+take part in coverage (every unit except ``drop`` blocks). With
+``theme_source: text`` the "centroids" are instead the embeddings of each
+section's text and their length-weighted mean (see
+:meth:`AnalysisData.text_themes`): they follow what the text is about rather
+than the average of its sentences, so thesis and definition sentences rank
+higher and generic ones lower.
 
 **Adherence.** ``rel(i)`` is the raw cosine between the unit and its topic
 vector, normalised over all units of the document so that ``tau`` means the
@@ -148,9 +153,10 @@ def _topic_cosines(
     if mode == "query":
         return backend.cosines(vectors, list(range(n)), query_vector)
     scope = "section" if mode == "section" else (params.mixed_centroid if mode == "mixed" else "document")
+    section_themes, document_theme = analysis.text_themes(pool) if params.theme_source == "text" else ({}, None)
     if scope == "document":
         groups = {0: list(range(n))}
-        centroids = {0: backend.centroid(vectors, pool)}
+        centroids = {0: document_theme or backend.centroid(vectors, pool)}
         group_of = [0] * n
     else:
         group_of = [analysis.real_section_of(i) for i in range(n)]
@@ -161,7 +167,7 @@ def _topic_cosines(
         centroids = {}
         for section, members in groups.items():
             basis = [i for i in members if i in allowed] or members
-            centroids[section] = backend.centroid(vectors, basis)
+            centroids[section] = section_themes.get(section) or backend.centroid(vectors, basis)
     result = [0.0] * n
     for key, members in groups.items():
         topic = centroids[key]

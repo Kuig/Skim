@@ -22,7 +22,7 @@ The work is split in two phases with very different costs. The **analysis** pars
 
 `skim.vector_ops` holds the two interchangeable backends, pure Python and numpy, for the handful of operations the other modules need (normalisation, block similarities, centroids, the vectorised marginal gains of a block and the cover update).
 
-`skim.scoring` computes, for one set of parameters, each unit's policy (`references` for reference material whatever its kind, the kind's own policy for other atomic blocks, `select` for prose), the topic vector of each unit (document or section centroid, query, or a blend), the normalised adherence, the weights `exp(rel/tau)`, the lexical bonus (scaled by the topic weight, so it never outweighs the topic) and the dependency links.
+`skim.scoring` computes, for one set of parameters, each unit's policy (`references` for reference material whatever its kind, the kind's own policy for other atomic blocks, `select` for prose), the topic vector of each unit (document or section centroid, or with `theme_source: text` the embedding of each section's text and their length-weighted mean; query; or a blend), the normalised adherence, the weights `exp(rel/tau)`, the lexical bonus (scaled by the topic weight, so it never outweighs the topic) and the dependency links.
 
 `skim.settings` resolves the default selection parameters (`SkimSettings.selection_defaults`). It starts from the built-in values, applies the `selection` of the embedding model's profile, then the keys the settings file sets in its own `selection` section, which always win. `build_params` and the default budget go through it, so the CLI, MCP and GUI agree.
 
@@ -40,7 +40,7 @@ The interfaces sit on top: `skim.__main__` (argparse CLI, which also launches th
 - **Coverage stays local.** A unit can only be represented by units of its own leaf section. Adherence may still refer to the whole document or a query.
 - **Units stay whole.** Coverage pieces exist only as rows of the coverage matrices; candidates, costs, markers and output are always whole units. Without pieces in a section its matrix is the square similarity of its units.
 - **`drop` is outside the universe.** A `drop` unit (front matter and reference material by default) has weight 0, is not in `F(V)`, does not enter centroids and reports residual 0. The coverage target therefore measures only content that could be kept.
-- **Selection never embeds.** Everything after `prepare_analysis()` reuses its vectors; only a query not seen before costs one embedding.
+- **Selection never embeds, except on first use.** Everything after `prepare_analysis()` reuses its vectors; only a query not seen before costs one embedding, and `theme_source: text` embeds each section's text the first time it is used (one passage per section, cached in `AnalysisData`).
 - **Same choices on both backends.** Every comparison that decides an outcome is rounded to a fixed number of decimals, and ties go to the earliest unit.
 - **One renderer.** The CLI, MCP and GUI render from `CutGroup` records and the original text; none of them selects anything.
 - **The core never imports the interfaces.** No core module imports `mcp`, `streamlit` or `skim.gui`. numpy is optional and imported only by `skim.vector_ops`.

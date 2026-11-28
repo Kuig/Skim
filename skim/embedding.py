@@ -288,6 +288,41 @@ class Embedder:
         )
         return vector
 
+    def embed_passages(self, texts: Sequence[str], estimator: TokenEstimator) -> list[list[float]]:
+        """Embed long texts (whole sections) with the document prefix.
+
+        Unlike units, a passage longer than the context is always embedded in
+        pieces and averaged, whatever ``oversize_policy`` says, and without a
+        warning: a passage is only a topic vector, never shown or kept.
+
+        Args:
+            texts: Passage texts, without prefix.
+            estimator: Token estimator used to compare sizes with the context.
+
+        Returns:
+            One raw vector per text, in order.
+        """
+        prefix = self.profile.document_prefix
+        prefixed = [prefix + text for text in texts]
+        vectors: list[list[float] | None] = [None] * len(texts)
+        options = self.request_options()
+        limit = self.settings.isolate_ratio * self.profile.context_tokens
+        long_ones = [i for i, text in enumerate(prefixed) if estimator.count(text) > limit]
+        regular = [i for i in range(len(texts)) if i not in set(long_ones)]
+        size = self.settings.batch_size
+        if texts:
+            log_ai(f"Embedding {len(texts)} passages with {self.settings.model}")
+        oversize: list[int] = list(long_ones)
+        for start in range(0, len(regular), size):
+            oversize.extend(self._send_batch(regular[start:start + size], prefixed, vectors, options))
+        for i in sorted(oversize):
+            vectors[i], _pieces = self._embed_split(
+                texts[i], prefix, estimator, lambda t: self._single(t, options), f"passage {i}"
+            )
+        result = [_checked(v) for v in vectors]
+        _check_dimensions(result)
+        return result
+
     def _single(self, text: str, options: dict[str, Any]) -> list[float]:
         result = self.client.embed_batch([text], options)
         if len(result) != 1:

@@ -127,6 +127,7 @@ def build_params(
     theme_mode: str | None = None,
     mixed_centroid: str | None = None,
     gamma: float | None = None,
+    theme_source: str | None = None,
     tau: float | None = None,
     ratio: float | None = None,
     max_tokens: int | None = None,
@@ -150,7 +151,7 @@ def build_params(
     base = (settings or SkimSettings()).selection_defaults()
     params = replace(base, budget=replace(base.budget), atomic_policies=dict(base.atomic_policies))
     for name, value in (("theme_mode", theme_mode), ("mixed_centroid", mixed_centroid), ("gamma", gamma),
-                        ("tau", tau), ("cost_exponent", cost_exponent), ("dependency_penalty", dependency_penalty),
+                        ("theme_source", theme_source), ("tau", tau), ("cost_exponent", cost_exponent), ("dependency_penalty", dependency_penalty),
                         ("lexical_weight", lexical_weight), ("relevance_normalization", relevance_normalization)):
         if value is not None:
             setattr(params, name, value)

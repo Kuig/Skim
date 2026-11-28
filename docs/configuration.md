@@ -89,6 +89,7 @@ Keep in this section only what you want to pin for every model: a file copied wh
 |---|---|---|
 | `theme_mode` | `null` | `document`, `section`, `query`, `mixed`; `null` means `query` with a query, else `document`. |
 | `mixed_centroid` | `"document"` | Centroid blended with the query in `mixed` mode: `document` or `section`. |
+| `theme_source` | `"centroid"` | How the document and section topics are made: `centroid` (mean of the unit vectors) or `text` (embedding of each section's text, the document's being the length-weighted mean of its sections'). `text` follows what the text is about, so thesis and definition sentences gain adherence and generic sentences and boilerplate lose it. The first use costs about one more embedding pass over the text; later selections reuse it. It changes the selection only with `tau`. |
 | `gamma` | `0.5` | Weight of the query in `mixed` mode. |
 | `tau` | `null` | Topic temperature; `null` gives uniform weights (pure coverage). |
 | `budget` | `{"min_coverage": 0.9}` | One of `ratio` (0 to 1], `max_tokens`, `min_coverage` (0 to 1]. The calibrated models have their own target. |

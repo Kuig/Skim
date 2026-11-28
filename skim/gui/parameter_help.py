@@ -52,6 +52,14 @@ HELP: dict[str, str] = {
     "apply_query": "Uses the query typed above; an empty query removes it.",
     "gamma": "Share of the query in the mixed topic: 0 is the centroid alone, 1 the query alone.",
     "mixed_centroid": "Centroid blended with the query: the whole document's, or the unit's own section's.",
+    "theme_source": (
+        "How the document and section topics are made.\n\n"
+        "**centroid**: the mean of the unit vectors; every sentence counts the same.\n\n"
+        "**text**: the embedding of each section's own text, and their length-weighted mean for the "
+        "document. It follows what the text is about, so thesis and definition sentences rank higher and "
+        "generic ones lower. The first use embeds every section once (about one more pass over the "
+        "text). It matters only with topic weighting (τ) on and a document, section or mixed theme."
+    ),
     "use_tau": (
         "**Off**: every unit weighs the same and the selection is pure coverage of the document, "
         "whatever the theme or query.\n\n"
