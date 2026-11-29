@@ -141,8 +141,31 @@ def _on_model_change(settings: SkimSettings) -> None:
         return
     model = (st.session_state.get("embedding_model") or "").strip() or settings.embedding.model
     st.session_state["selection_defaults"] = settings.selection_defaults(model, include_file=False)
+    st.session_state["query_selection_defaults"] = settings.selection_defaults(model, include_file=False, query=True)
     for key in _selection_widget_keys():
         st.session_state.pop(key, None)
+
+
+def _apply_query() -> None:
+    """Apply the typed query; with "Load model defaults" ticked, adding or removing it resets the controls.
+
+    Calls with and without a query have their own defaults, so the controls
+    switch to the other set when the query appears or disappears.
+    """
+    before = bool(st.session_state.get("applied_query", "").strip())
+    query = st.session_state.get("query_input", "") or ""
+    st.session_state["applied_query"] = query
+    if before != bool(query.strip()) and st.session_state.get("load_model_defaults", True):
+        for key in _selection_widget_keys():
+            st.session_state.pop(key, None)
+
+
+def _current_defaults(settings: SkimSettings) -> SelectionParams:
+    """The default selection for the current state: with or without the applied query."""
+    st.session_state.setdefault("selection_defaults", settings.selection_defaults())
+    st.session_state.setdefault("query_selection_defaults", settings.selection_defaults(query=True))
+    has_query = bool(st.session_state.get("applied_query", "").strip())
+    return st.session_state["query_selection_defaults" if has_query else "selection_defaults"]
 
 
 def _profile_caption(settings: SkimSettings, model: str, device: str, reported: int | None) -> str:
@@ -174,9 +197,15 @@ def _analysis_settings(settings: SkimSettings) -> SkimSettings:
 
 
 def _save_settings(settings: SkimSettings, params: SelectionParams, target: Path) -> None:
+    """Write the analysis options and ``params``: as ``query_selection`` with a query applied, else as ``selection``."""
     every_key = frozenset(f.name for f in dataclasses.fields(SelectionParams))
+    base = _analysis_settings(settings)
+    if st.session_state.get("applied_query", "").strip():
+        updated = dataclasses.replace(base, query_selection=dataclasses.asdict(params))
+    else:
+        updated = dataclasses.replace(base, selection=params, explicit_selection=every_key)
     try:
-        dataclasses.replace(_analysis_settings(settings), selection=params, explicit_selection=every_key).save(target)
+        updated.save(target)
     except (SkimError, OSError) as exc:
         st.error(f"{type(exc).__name__}: {exc}")
         return
@@ -185,7 +214,10 @@ def _save_settings(settings: SkimSettings, params: SelectionParams, target: Path
 
 def _save_model_defaults(settings: SkimSettings, params: SelectionParams, target: Path, model: str,
                          reported: int | None) -> None:
-    """Write ``params`` as the defaults of ``model``'s profile, leaving the rest of the file as loaded."""
+    """Write ``params`` as the defaults of ``model``'s profile, leaving the rest of the file as loaded.
+
+    With a query applied they become the profile's ``query_selection``, else its ``selection``.
+    """
     embedding = settings.embedding
     key = embedding.profile_key(model) or model.split(":", 1)[0]
     if key in embedding.models:
@@ -194,7 +226,8 @@ def _save_model_defaults(settings: SkimSettings, params: SelectionParams, target
         context = min(reported, embedding.max_reported_context) if reported else ModelProfile().context_tokens
         profile = ModelProfile(context_tokens=context)
     models = dict(embedding.models)
-    models[key] = dataclasses.replace(profile, selection=dataclasses.asdict(params))
+    layer = "query_selection" if st.session_state.get("applied_query", "").strip() else "selection"
+    models[key] = dataclasses.replace(profile, **{layer: dataclasses.asdict(params)})
     try:
         dataclasses.replace(settings, embedding=dataclasses.replace(embedding, models=models)).save(target)
     except (SkimError, OSError) as exc:
@@ -257,14 +290,13 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
                   help=HELP["analyse"])
 
         st.header("Selection")
-        defaults = st.session_state.setdefault("selection_defaults", settings.selection_defaults())
+        defaults = _current_defaults(settings)
         theme = st.segmented_control("Theme", ["auto", "document", "section", "query", "mixed"],
                                      default=defaults.theme_mode or "auto", key="theme_mode",
                                      help=HELP["theme_mode"])
         with st.form("query_form", border=False):
-            query = st.text_input("Query", key="query_input", help=HELP["query_input"])
-            if st.form_submit_button("Apply query", help=HELP["apply_query"]):
-                st.session_state["applied_query"] = query
+            st.text_input("Query", key="query_input", help=HELP["query_input"])
+            st.form_submit_button("Apply query", help=HELP["apply_query"], on_click=_apply_query)
         gamma, centroid = defaults.gamma, defaults.mixed_centroid
         if theme == "mixed":
             gamma = st.slider("Query weight (γ)", 0.0, 1.0, defaults.gamma, 0.05, key="gamma",

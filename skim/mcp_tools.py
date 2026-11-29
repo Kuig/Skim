@@ -119,8 +119,11 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
                 when a query is given, else document).
             gamma: Weight of the query in 'mixed' mode, 0 to 1.
             tau: Topic temperature; smaller values (e.g. 0.3) concentrate on the
-                topic. Absent means pure coverage, in which case the query does
-                not change which units are kept: set tau together with a query.
+                topic. Absent means the server's default for the call: with a
+                query, the embedding model's query defaults apply when it has
+                any; with no tau at all the selection is pure coverage and the
+                query does not change which units are kept, so set tau together
+                with a query.
             dependency_penalty: 0 to 1; discourages keeping a sentence that opens
                 with 'However', 'This'... when the sentence before it is cut.
             lexical_weight: Bonus for rare terms, numbers and proper nouns (0 = off).
@@ -141,8 +144,8 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             condensed text.
         """
         def call() -> str:
-            params = _params(theme_mode=theme_mode, gamma=gamma, tau=tau, ratio=ratio, max_tokens=max_tokens,
-                             min_coverage=min_coverage, dependency_penalty=dependency_penalty,
+            params = _params(query=query, theme_mode=theme_mode, gamma=gamma, tau=tau, ratio=ratio,
+                             max_tokens=max_tokens, min_coverage=min_coverage, dependency_penalty=dependency_penalty,
                              lexical_weight=lexical_weight, atomic_policies=atomic_policies)
             result = condense(text, path=path, query=query, params=params, settings=config, language=language,
                               input_format=input_format, cache=cache, store=store)
@@ -199,8 +202,9 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             The analysis as JSON.
         """
         def call() -> str:
-            params = _params(theme_mode=theme_mode, gamma=gamma, tau=tau, dependency_penalty=dependency_penalty,
-                             lexical_weight=lexical_weight, atomic_policies=atomic_policies)
+            params = _params(query=query, theme_mode=theme_mode, gamma=gamma, tau=tau,
+                             dependency_penalty=dependency_penalty, lexical_weight=lexical_weight,
+                             atomic_policies=atomic_policies)
             budget = BudgetSpec(ratio=ratio, max_tokens=max_tokens, min_coverage=min_coverage)
             result = analyze(text, path=path, query=query, params=params, budget=budget if budget.mode else None,
                              settings=config, language=language, input_format=input_format, cache=cache)

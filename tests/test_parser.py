@@ -236,6 +236,20 @@ class BlockEdgeCasesTest(unittest.TestCase):
         self.assertEqual({u.paragraph_id for u in doc.units}, {0})
         assert_tiling(self, doc)
 
+    def test_later_sentences_of_an_item_depend_on_its_first(self) -> None:
+        text = ("- **Pane in pentola:** Lascia lievitare 12 ore. Il risultato è soffice. Si conserva bene.\n"
+                "- Plain item. Its second sentence.\n- Single sentence.\n\n"
+                "1. **Step:** Mix it. Then wait.\n")
+        doc = parse(text)
+        flags = [(u.kind, u.dependent) for u in doc.units]
+        self.assertEqual(flags, [("sentence", False), ("sentence", True), ("sentence", True),
+                                 ("sentence", False), ("sentence", True), ("list_item", False),
+                                 ("sentence", False), ("sentence", True)])
+        whole = parse(text, split_list_items=False)
+        self.assertEqual([u.dependent for u in whole.units], [False] * 4)
+        prose = parse("First sentence. Second sentence.\n")
+        self.assertEqual([u.dependent for u in prose.units], [False, False])
+
     def test_list_items_kept_whole(self) -> None:
         text = "- Short item.\n- First sentence. Second sentence.\n  Third sentence.\n- last\n"
         doc = parse(text, split_list_items=False)

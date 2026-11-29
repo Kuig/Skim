@@ -13,7 +13,8 @@ HELP: dict[str, str] = {
     # Document
     "source_path": "Path of a `.md`, `.markdown` or `.txt` file (`.txt` is read as plain text).",
     "split_list_items": (
-        "**On**: a list item of several sentences is split into them, so part of an item can be cut. "
+        "**On**: a list item of several sentences is split into them, so part of an item can be cut; "
+        "its later sentences lean on the first (see the dependency penalty), so the item's opening goes first. "
         "**Off**: every item is one unit, kept or cut whole. Applies at the next **Analyse**, since it "
         "changes the units to embed."
     ),
@@ -49,7 +50,11 @@ HELP: dict[str, str] = {
         "embedding). It is the topic in the auto and query themes and part of it in mixed. It changes "
         "which units are kept only with topic weighting (τ) on."
     ),
-    "apply_query": "Uses the query typed above; an empty query removes it.",
+    "apply_query": (
+        "Uses the query typed above; an empty query removes it. Calls with a query have their own "
+        "defaults: with **Load model defaults** on, adding or removing the query resets the controls "
+        "to that set."
+    ),
     "gamma": "Share of the query in the mixed topic: 0 is the centroid alone, 1 the query alone.",
     "mixed_centroid": "Centroid blended with the query: the whole document's, or the unit's own section's.",
     "theme_source": (
@@ -109,7 +114,8 @@ HELP: dict[str, str] = {
     ),
     "dependency_penalty": (
         "Discourages keeping a sentence that leans on the one before it (it opens with \"However\", "
-        "\"This\", \"Inoltre\"...) while that one is cut, which would leave it dangling. 0 has no "
+        "\"This\", \"Inoltre\"..., or it is a later sentence of a split list item) while that one is cut, "
+        "which would leave it dangling. 0 has no "
         "effect; 1 removes all its coverage gain until its predecessor is kept."
     ),
     "lexical_weight": (
@@ -129,18 +135,21 @@ HELP: dict[str, str] = {
     "save_settings": (
         "Writes the selection parameters, the embedding model, the device and list splitting to "
         "`{path}`, so the GUI, the CLI and the MCP server start with them. Selection parameters saved "
-        "here win over every model's defaults. The query is not saved. Every other setting in the "
-        "file is kept, but the whole file is rewritten in the layout of `config.json.example`."
+        "here win over every model's defaults. With a query applied they are saved as `query_selection`, "
+        "the defaults for calls with a query; without one, as `selection`. The query itself is not saved. "
+        "Every other setting in the file is kept, but the whole file is rewritten in the layout of "
+        "`config.json.example`."
     ),
     "save_model_defaults": (
         "Writes the selection parameters as the defaults of the chosen embedding model, in "
-        "`embedding.models.<profile>.selection` of `{path}`. Nothing else in the file changes; the "
-        "file's own `selection` keys, if any, still win over them."
+        "`embedding.models.<profile>.selection` of `{path}`, or in its `query_selection` when a query "
+        "is applied. Nothing else in the file changes; the file's own keys, if any, still win over them."
     ),
     "load_model_defaults": (
-        "**On**: choosing another embedding model resets the selection controls to that model's "
-        "defaults (its calibrated profile over the built-in values). **Off**: the controls keep "
-        "their current values."
+        "**On**: choosing another embedding model, or adding or removing the query, resets the "
+        "selection controls to the matching defaults (the model's calibrated profile over the built-in "
+        "values, with its query defaults when a query is applied). **Off**: the controls keep their "
+        "current values."
     ),
     # Document view
     "heatmap_on": "Colours each unit by the score chosen in the heatmap mode.",

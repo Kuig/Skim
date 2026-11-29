@@ -270,8 +270,6 @@ class AppTest(unittest.TestCase):
         at.segmented_control(key="budget_mode").set_value("ratio").run()
         at.slider(key="budget_ratio").set_value(0.4).run()
         at.checkbox(key="split_list_items").uncheck().run()
-        at.text_input(key="query_input").set_value("never saved")
-        at.button[[b.label for b in at.button].index("Apply query")].click().run()
         at.button(key="save_settings").click().run()
         self.assertFalse(at.exception)
         self.assertEqual(len(at.sidebar.error), 0)
@@ -281,10 +279,41 @@ class AppTest(unittest.TestCase):
         self.assertFalse(saved["segmentation"]["split_list_items"])
         self.assertEqual(saved["selection"]["tau"], 0.3)
         self.assertEqual(saved["selection"]["budget"], {"ratio": 0.4, "max_tokens": None, "min_coverage": None})
+        self.assertEqual(saved["query_selection"], {})
+        # with a query applied the controls switch to the query defaults, and saving writes query_selection
+        at.text_input(key="query_input").set_value("never saved")
+        at.button[[b.label for b in at.button].index("Apply query")].click().run()
+        self.assertFalse(at.toggle(key="use_tau").value)
+        at.toggle(key="use_tau").set_value(True).run()
+        at.select_slider(key="tau").set_value(0.5).run()
+        at.button(key="save_settings").click().run()
+        self.assertFalse(at.exception)
+        saved = json.loads(self.config.read_text(encoding="utf-8"))
+        self.assertEqual(saved["query_selection"]["tau"], 0.5)
+        self.assertEqual(saved["selection"]["tau"], 0.3)
         self.assertNotIn("never saved", self.config.read_text(encoding="utf-8"))
         at = self._app()
         self.assertEqual(at.segmented_control(key="device").value, "gpu")
         self.assertEqual(at.segmented_control(key="budget_mode").value, "ratio")
+
+    def test_query_switches_to_the_query_defaults(self) -> None:
+        self.config.write_text(json.dumps({"implementation": "python", "query_selection": {"tau": 0.3}}),
+                               encoding="utf-8")
+        at = self._app()
+        self.assertFalse(at.toggle(key="use_tau").value)
+        at.text_input(key="query_input").set_value("cosine similarity")
+        at.button[[b.label for b in at.button].index("Apply query")].click().run()
+        self.assertFalse(at.exception)
+        self.assertTrue(at.toggle(key="use_tau").value)
+        self.assertEqual(at.select_slider(key="tau").value, 0.3)
+        at.text_input(key="query_input").set_value("")
+        at.button[[b.label for b in at.button].index("Apply query")].click().run()
+        self.assertFalse(at.toggle(key="use_tau").value)
+        at.checkbox(key="load_model_defaults").uncheck().run()
+        at.toggle(key="use_tau").set_value(True).run()
+        at.text_input(key="query_input").set_value("again")
+        at.button[[b.label for b in at.button].index("Apply query")].click().run()
+        self.assertTrue(at.toggle(key="use_tau").value)  # kept: the defaults are not reloaded
 
     def test_model_defaults_load_and_save(self) -> None:
         at = self._app()
@@ -317,6 +346,17 @@ class AppTest(unittest.TestCase):
         at.button(key="save_model_defaults").click().run()
         saved = json.loads(self.config.read_text(encoding="utf-8"))
         self.assertIn("lexical_weight", saved["embedding"]["models"]["nomic-embed-text"]["selection"])
+        # with a query applied the profile's query defaults are written instead
+        at.text_input(key="query_input").set_value("anything")
+        at.button[[b.label for b in at.button].index("Apply query")].click().run()
+        at.toggle(key="use_tau").set_value(True).run()
+        at.select_slider(key="tau").set_value(0.3).run()
+        at.button(key="save_model_defaults").click().run()
+        self.assertFalse(at.exception)
+        saved = json.loads(self.config.read_text(encoding="utf-8"))
+        profile = saved["embedding"]["models"]["nomic-embed-text"]
+        self.assertEqual(profile["query_selection"]["tau"], 0.3)
+        self.assertIsNone(profile["selection"]["tau"])
 
     def test_embedding_model_menu(self) -> None:
         at = self._app()

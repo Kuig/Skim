@@ -38,8 +38,9 @@ it stays in the same unit as the gain of the unit covering only itself. Without
 ``tau`` every weight is 1; with ``tau`` an off-topic unit gets almost no bonus,
 so names and numbers cannot override the topic.
 
-**Dependencies.** A unit flagged as dependent by the parser leans on the unit
-right before it when that unit is in the same coverage block.
+**Dependencies.** A unit flagged as dependent by the parser (one opening with
+a connective, or a later sentence of a list item split into sentences) leans
+on the unit right before it when that unit is in the same coverage block.
 """
 from __future__ import annotations
 

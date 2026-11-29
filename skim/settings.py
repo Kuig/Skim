@@ -62,12 +62,17 @@ class ModelProfile:
             partial ``selection`` section (``budget`` given whole). They apply
             over the built-in defaults, and keys present in the file's own
             ``selection`` section override them.
+        query_selection: Defaults calibrated for calls with a query, in the
+            same partial form. With a query they apply over every
+            ``selection`` layer, the file's included; the file's own
+            ``query_selection`` overrides them.
     """
 
     document_prefix: str = ""
     query_prefix: str = ""
     context_tokens: int = _UNKNOWN_MODEL_CONTEXT
     selection: dict[str, Any] = field(default_factory=dict)
+    query_selection: dict[str, Any] = field(default_factory=dict)
 
 
 def _default_model_profiles() -> dict[str, ModelProfile]:
@@ -250,6 +255,8 @@ class SkimSettings:
         selection: Selection parameters of the file. Only the keys the file
             actually sets take part in :meth:`selection_defaults`; the others
             give way to the model's profile.
+        query_selection: Partial selection parameters of the file for calls
+            with a query; they apply last, over every other default.
         state: Retention of results for ``expand``.
         explicit_selection: Keys of ``selection`` present in the loaded file
             or dict (internal, never written back).
@@ -260,23 +267,29 @@ class SkimSettings:
     segmentation: SegmentationSettings = field(default_factory=SegmentationSettings)
     languages: dict[str, LanguageProfile] = field(default_factory=_default_languages)
     selection: SelectionParams = field(default_factory=SelectionParams)
+    query_selection: dict[str, Any] = field(default_factory=dict)
     state: StateSettings = field(default_factory=StateSettings)
     explicit_selection: frozenset[str] = field(
         default_factory=frozenset, repr=False, compare=False, metadata={"internal": True}
     )
 
-    def selection_defaults(self, model: str | None = None, include_file: bool = True) -> SelectionParams:
+    def selection_defaults(
+        self, model: str | None = None, include_file: bool = True, query: bool = False,
+    ) -> SelectionParams:
         """Default selection parameters for a model.
 
         The built-in defaults, then the model profile's ``selection``, then the
-        keys the settings file sets in its own ``selection`` section, which
-        always win. A model without a profile gets the built-in defaults and
-        the file's keys.
+        keys the settings file sets in its own ``selection`` section. For a
+        call with a query, the profile's ``query_selection`` follows, then the
+        file's ``query_selection``: the more specific layer wins over the more
+        general one, and within a layer the file wins over the profile. A
+        model without a profile gets the built-in defaults and the file's keys.
 
         Args:
             model: Embedding model name; defaults to ``embedding.model``.
-            include_file: Apply the file's own ``selection`` keys; ``False``
-                gives the model's defaults alone.
+            include_file: Apply the file's own keys; ``False`` gives the
+                model's defaults alone.
+            query: Whether the call has a query.
 
         Returns:
             A fresh :class:`SelectionParams`.
@@ -290,6 +303,10 @@ class SkimSettings:
             elif name == "atomic_policies":
                 value = dict(value)
             setattr(params, name, value)
+        if query:
+            params = apply_selection(params, profile.query_selection, "the model profile's query_selection")
+            if include_file:
+                params = apply_selection(params, self.query_selection, "query_selection")
         return params
 
     @classmethod
@@ -388,11 +405,9 @@ class SkimSettings:
             raise ConfigurationError(f"embedding.isolate_ratio must be in (0, 1], got {emb.isolate_ratio}.")
         for name, profile in emb.models.items():
             _check_positive(f"embedding.models.{name}.context_tokens", profile.context_tokens)
-            where = f"embedding.models.{name}.selection"
-            try:
-                apply_selection(SelectionParams(), profile.selection, where).validate()
-            except ParameterError as exc:
-                raise ConfigurationError(f"{where}: {exc}") from exc
+            _check_selection(profile.selection, f"embedding.models.{name}.selection")
+            _check_selection(profile.query_selection, f"embedding.models.{name}.query_selection", query=True)
+        _check_selection(self.query_selection, "query_selection", query=True)
         seg = self.segmentation
         _check_positive("segmentation.max_section_tokens", seg.max_section_tokens)
         _check_positive("segmentation.min_section_units", seg.min_section_units)
@@ -425,6 +440,18 @@ class SkimSettings:
             self.selection.validate()
         except ParameterError as exc:
             raise ConfigurationError(f"selection: {exc}") from exc
+
+
+def _check_selection(overrides: Any, where: str, query: bool = False) -> None:
+    """Check a partial selection section over the built-in defaults.
+
+    A section for calls with a query is checked as if a query were given, so
+    that the ``query`` and ``mixed`` theme modes are accepted.
+    """
+    try:
+        apply_selection(SelectionParams(), overrides, where).validate("query" if query else None)
+    except ParameterError as exc:
+        raise ConfigurationError(f"{where}: {exc}") from exc
 
 
 def apply_selection(params: SelectionParams, overrides: dict[str, Any], where: str) -> SelectionParams:

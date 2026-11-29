@@ -20,7 +20,9 @@ Recognised blocks (a CommonMark/GFM subset):
   ``<picture>``, ``<figure>`` and ``<svg>``;
 * paragraphs made only of images: atomic ``image``;
 * bullet and ordered lists, nested at any depth: each item is split into
-  sentences, or kept as one unit with ``split_list_items=False``;
+  sentences, or kept as one unit with ``split_list_items=False``; the
+  sentences after the first of an item are flagged dependent, so they are not
+  kept without the item's opening (often its label);
 * blockquotes: their paragraphs are split into sentences like prose; lists and
   headings inside a quote are not recognised and read as prose;
 * thematic breaks and link reference definitions: glue;
@@ -612,12 +614,13 @@ class _DocumentBuilder:
                 paragraph = self._new_paragraph("list", block.start, block.end)
             pieces = split_sentences(self.work, start, end, self.resources) if self.split_list_items else []
             if len(pieces) > 1:
-                for s, e in pieces:
-                    self._add_unit(paragraph, "sentence", s, e)
+                # the later sentences of an item lean on its first one (often a label such as "**Step:** ...")
+                for position, (s, e) in enumerate(pieces):
+                    self._add_unit(paragraph, "sentence", s, e, dependent=position > 0)
             else:
                 self._add_unit(paragraph, "list_item", start, end)
 
-    def _add_unit(self, paragraph: Paragraph, kind: str, start: int, end: int) -> None:
+    def _add_unit(self, paragraph: Paragraph, kind: str, start: int, end: int, dependent: bool = False) -> None:
         raw = self.work[start:end] if kind in ("sentence", "list_item") else self.text[start:end]
         embed = build_embed_text(kind, raw)
         unit = Unit(
@@ -629,7 +632,7 @@ class _DocumentBuilder:
             paragraph_id=paragraph.id,
             embed_text=embed,
             tokens=self.estimator.from_chars(end - start),
-            dependent=kind in ("sentence", "list_item") and _is_dependent(embed, self.resources),
+            dependent=dependent or (kind in ("sentence", "list_item") and _is_dependent(embed, self.resources)),
             reference=self.sections[paragraph.section_id].reference
             or any(r_start <= start < r_end for r_start, r_end in self.reference_regions),
         )

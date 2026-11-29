@@ -23,7 +23,8 @@
                     },
                     "dependency_penalty": 1.0,
                     "lexical_weight": 0.5
-                }
+                },
+                "query_selection": {}
             },
             "embeddinggemma": {
                 "document_prefix": "title: none | text: ",
@@ -35,19 +36,22 @@
                     },
                     "dependency_penalty": 1.0,
                     "lexical_weight": 0.5
-                }
+                },
+                "query_selection": {}
             },
             "nomic-embed-text": {
                 "document_prefix": "search_document: ",
                 "query_prefix": "search_query: ",
                 "context_tokens": 8192,
-                "selection": {}
+                "selection": {},
+                "query_selection": {}
             },
             "mxbai-embed-large": {
                 "document_prefix": "",
                 "query_prefix": "Represent this sentence for searching relevant passages: ",
                 "context_tokens": 512,
-                "selection": {}
+                "selection": {},
+                "query_selection": {}
             }
         }
     },
@@ -97,6 +101,7 @@
             "references": "drop"
         }
     },
+    "query_selection": {},
     "state": {
         "sidecar": false,
         "max_results": 64

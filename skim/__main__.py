@@ -11,8 +11,8 @@ from typing import Any
 from skim import logger
 from skim.logger import log_error, log_save
 
-_SELECTION_FLAGS = ("theme_mode", "mixed_centroid", "gamma", "theme_source", "tau", "ratio", "max_tokens", "min_coverage",
-                    "cost_exponent", "dependency_penalty", "lexical_weight", "relevance_normalization")
+_SELECTION_FLAGS = ("theme_mode", "mixed_centroid", "gamma", "theme_source", "tau", "ratio", "max_tokens",
+                    "min_coverage", "cost_exponent", "dependency_penalty", "lexical_weight", "relevance_normalization")
 
 
 def _parse_assignment(raw: str, flag: str) -> tuple[str, str]:
@@ -68,7 +68,7 @@ def selection_params(args: argparse.Namespace, settings: Any) -> Any:
 
     policies = dict(_parse_assignment(raw, "--policy") for raw in (args.policy or []))
     values = {name: getattr(args, name) for name in _SELECTION_FLAGS}
-    return build_params(settings, atomic_policies=policies or None, **values)
+    return build_params(settings, query=args.query, atomic_policies=policies or None, **values)
 
 
 def _read_input(source: str) -> tuple[str | None, str | None]:
@@ -169,7 +169,8 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
                         help="Centroid blended with the query in mixed mode.")
     parser.add_argument("--gamma", type=float, help="Weight of the query in mixed mode, 0 to 1.")
     parser.add_argument("--theme-source", choices=("centroid", "text"),
-                        help="Document and section topic: embedding of each section's text (default) or mean of the unit vectors.")
+                        help="Document and section topic: embedding of each section's text (default) "
+                             "or mean of the unit vectors.")
     parser.add_argument("--tau", type=float,
                         help="Topic temperature; smaller values focus on the topic (default: pure coverage).")
     budget = parser.add_mutually_exclusive_group()

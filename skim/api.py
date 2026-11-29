@@ -121,9 +121,14 @@ def load_source(text: str | None = None, path: str | Path | None = None) -> tupl
     return text, None  # type: ignore[return-value]
 
 
+def _has_query(query: str | None) -> bool:
+    return bool(query and query.strip())
+
+
 def build_params(
     settings: SkimSettings | None = None,
     *,
+    query: str | None = None,
     theme_mode: str | None = None,
     mixed_centroid: str | None = None,
     gamma: float | None = None,
@@ -142,17 +147,21 @@ def build_params(
 
     The defaults are :meth:`SkimSettings.selection_defaults`: the built-in
     values, then the embedding model's profile, then the keys of the settings
-    file's ``selection`` section. A budget value given here replaces the
-    default budget entirely, so only one budget mode is ever in force.
+    file's ``selection`` section, and for a call with a ``query`` the
+    ``query_selection`` layers of the profile and of the file. The query only
+    chooses the defaults; it is not stored in the parameters. A budget value
+    given here replaces the default budget entirely, so only one budget mode
+    is ever in force.
     ``atomic_policies`` entries are merged over the defaults. ``None`` leaves a
     value at its default; to remove a default ``tau``, set it to ``None`` in the
     settings.
     """
-    base = (settings or SkimSettings()).selection_defaults()
+    base = (settings or SkimSettings()).selection_defaults(query=_has_query(query))
     params = replace(base, budget=replace(base.budget), atomic_policies=dict(base.atomic_policies))
     for name, value in (("theme_mode", theme_mode), ("mixed_centroid", mixed_centroid), ("gamma", gamma),
-                        ("theme_source", theme_source), ("tau", tau), ("cost_exponent", cost_exponent), ("dependency_penalty", dependency_penalty),
-                        ("lexical_weight", lexical_weight), ("relevance_normalization", relevance_normalization)):
+                        ("theme_source", theme_source), ("tau", tau), ("cost_exponent", cost_exponent),
+                        ("dependency_penalty", dependency_penalty), ("lexical_weight", lexical_weight),
+                        ("relevance_normalization", relevance_normalization)):
         if value is not None:
             setattr(params, name, value)
     if any(v is not None for v in (ratio, max_tokens, min_coverage)):
@@ -165,7 +174,7 @@ def build_params(
 def _effective(params: SelectionParams, settings: SkimSettings, query: str | None) -> SelectionParams:
     params.validate(query)
     if params.budget.mode is None:
-        defaults = settings.selection_defaults().budget
+        defaults = settings.selection_defaults(query=_has_query(query)).budget
         fallback = defaults if defaults.mode else DEFAULT_BUDGET
         params = replace(params, budget=replace(fallback))
     return params
@@ -236,7 +245,7 @@ def condense(
             and markers need; the error carries the minimum.
     """
     settings = settings or SkimSettings.load()
-    params = _effective(params or build_params(settings), settings, query)
+    params = _effective(params or build_params(settings, query=query), settings, query)
     analysis = _analysis_for(text, path, settings, analysis, cache, input_format, language, client)
     scores = compute_scores(analysis, params, query)
     layout = _layout(analysis)
@@ -301,7 +310,7 @@ def analyze(
         given.
     """
     settings = settings or SkimSettings.load()
-    base = params or build_params(settings)
+    base = params or build_params(settings, query=query)
     if budget is not None and budget.mode is not None:
         base = replace(base, budget=budget)
     params = _effective(base, settings, query)

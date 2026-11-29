@@ -267,6 +267,39 @@ class DependencyTest(unittest.TestCase):
             logger.set_backend("console")
 
 
+class ListItemDependencyTest(unittest.TestCase):
+    """A later sentence of a split item is not kept without the item's first sentence."""
+
+    HEAD = "**Pane in pentola:** a long opening sentence with many words that cost a lot to keep here."
+    TAIL = "The result is soft."
+    TEXT = f"# R\n\n- {HEAD} {TAIL}\n- Other item stands alone.\n"
+    EXPLICIT = {
+        "Pane in pentola: a long opening sentence with many words that cost a lot to keep here.": topic_vector(0),
+        TAIL: topic_vector(1),
+        "Other item stands alone.": topic_vector(2),
+    }
+
+    def test_tail_needs_its_head(self) -> None:
+        logger.set_backend("silent")
+        try:
+            for name in backends():
+                with self.subTest(implementation=name):
+                    # without the penalty the cheap tail is taken before its costly head
+                    analysis, scores, _l, free = run_selection(
+                        self.TEXT, params=SelectionParams(dependency_penalty=0.0), explicit=self.EXPLICIT,
+                        implementation=name)
+                    self.assertEqual(scores.predecessor[1], 0)
+                    self.assertIsNone(scores.predecessor[2])
+                    self.assertLess(free.rank[1], free.rank[0])
+                    # with the full penalty the tail waits for its head
+                    _a, _s, _l, strict = run_selection(
+                        self.TEXT, params=SelectionParams(dependency_penalty=1.0), explicit=self.EXPLICIT,
+                        implementation=name)
+                    self.assertLess(strict.rank[0], strict.rank[1])
+        finally:
+            logger.set_backend("console")
+
+
 class ResidualTest(unittest.TestCase):
     def test_residuals_and_representatives(self) -> None:
         logger.set_backend("silent")
