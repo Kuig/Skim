@@ -80,7 +80,7 @@ skim condense report.md --max-tokens 1500 --json > result.json
 skim analyze report.md --query "risks" > scores.json
 ```
 
-Budget flags are mutually exclusive: `--ratio` and `--max-tokens` are hard ceilings in estimated tokens (markers and headings included), `--min-coverage` keeps the shortest text that reaches that weighted coverage. Without one, the default applies: the budget set in `config.json`, else the embedding model's calibrated target (`min_coverage` 0.87 for bge-m3, 0.84 for embeddinggemma, 0.93 for embeddinggemma-2; with a query, a 30% ceiling), else 0.9. Other flags: `--theme-mode`, `--gamma`, `--tau`, `--cost-exponent`, `--dependency-penalty`, `--lexical-weight`, `--policy KIND=POLICY`, `--language`, `--input-format`; `--set KEY=VALUE` overrides any setting (`--set embedding.batch_size=16`). The condensed text goes to standard output (log lines go to standard error) unless `--output` is given. `skim condense --help` lists everything.
+Budget flags are mutually exclusive: `--ratio` and `--max-tokens` are hard ceilings in estimated tokens (markers and headings included), `--min-coverage` keeps the shortest text that reaches that weighted coverage. Without one, the default applies: the budget set in `config.json`, else the embedding model's calibrated target (`min_coverage` 0.87 for bge-m3, 0.84 for embeddinggemma, 0.93 for embeddinggemma-2; with a query, a 30% ceiling), else 0.9. Other flags: `--theme-mode`, `--tau`, `--lexical-weight`, `--relevance-normalization`, `--policy KIND=POLICY`, `--language`, `--input-format`; `--set KEY=VALUE` overrides any setting (`--set embedding.batch_size=16`). The condensed text goes to standard output (log lines go to standard error) unless `--output` is given. `skim condense --help` lists everything.
 
 The CLI has no `expand` command: each call is a separate process. Use `--structured-output result.json`, whose groups carry the offsets of the hidden text, or the MCP server or GUI, which keep results in memory.
 
@@ -99,7 +99,7 @@ Register the server in the MCP client configuration:
 }
 ```
 
-- `skim_condense_text(text | path, query, ratio | max_tokens | min_coverage, theme_mode, gamma, tau, dependency_penalty, lexical_weight, atomic_policies, language, input_format, structured)` returns a header line with the `result_id`, then the condensed text (or the JSON result with `structured=True`).
+- `skim_condense_text(text | path, query, ratio | max_tokens | min_coverage, theme_mode, tau, lexical_weight, atomic_policies, language, input_format, structured)` returns a header line with the `result_id`, then the condensed text (or the JSON result with `structured=True`).
 - `skim_expand_groups(result_id, group_ids, render, path)` returns the hidden text of the given markers, or the whole text with them expanded.
 - `skim_analyze_text(...)` returns per-unit scores and, with a budget, the hypothetical selection.
 
@@ -122,7 +122,7 @@ To try many parameter sets on one document, embed it once with `prepare_analysis
 #### API Reference
 
 - `condense(text=None, *, path=None, query=None, params=None, settings=None, language=None, input_format=None, analysis=None, cache=None, store=None, client=None) -> SkimResult`: condense a document; give `text`, `path` or a ready `analysis`.
-  - `params`: `SelectionParams` (theme mode, `gamma`, `tau`, `budget`, cost exponent, dependency penalty, lexical weight, normalisation, atomic policies); defaults come from the settings.
+  - `params`: `SelectionParams` (theme mode, `tau`, `budget`, lexical weight, normalisation, atomic policies); defaults come from the settings.
   - `settings`: `SkimSettings`; defaults to `SkimSettings.load()`.
   - `store`: `ResultStore` keeping results for `expand`; defaults to a process-wide store.
 - `analyze(text=None, *, path=None, query=None, params=None, budget=None, ...) -> AnalyzeResult`: per-unit scores without condensing; with `budget`, also the hypothetical selection.

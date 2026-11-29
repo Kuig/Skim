@@ -10,12 +10,13 @@ up to :data:`~skim.subunits.MAX_PIECE_WEIGHT` units' worth (see
 
 At each step the candidate with the highest ratio is taken::
 
-    ratio(j) = (gain(j) * dependency(j) + lexical_weight * w(j) * lexical(j)) / cost(j) ** r
+    ratio(j) = (gain(j) * dependency(j) + lexical_weight * w(j) * lexical(j)) / cost(j)
 
 ``gain`` is the marginal increase of ``F``; the lexical bonus is scaled by the
 topic weight ``w(j)``, so it only rewards units that matter for the topic;
-``dependency`` is ``1 - p`` for a
-dependent unit whose predecessor is cut, else 1; ``cost`` is the change in
+``dependency`` is 0 for a dependent unit
+whose predecessor is cut, else 1, so such a unit can only be taken for its
+lexical bonus; ``cost`` is the change in
 estimated tokens of the rendered text, markers included (adding a unit can
 split a cut group in two, adding a marker, or remove one), floored at
 :data:`MIN_COST_TOKENS`. Ratios are compared after rounding to
@@ -191,13 +192,11 @@ class _Greedy:
         effective = gain
         predecessor = self.scores.predecessor[unit]
         if predecessor is not None and not self.kept[predecessor]:
-            effective *= 1.0 - self.params.dependency_penalty
+            effective = 0.0
         numerator = effective + self.params.lexical_weight * self.scores.bonus[unit]
         delta = self.delta_length(unit)
-        if self.params.cost_exponent == 0:
-            return numerator, gain, delta
         cost = max(delta / self.layout.estimator.chars_per_token, MIN_COST_TOKENS)
-        return numerator / cost ** self.params.cost_exponent, gain, delta
+        return numerator / cost, gain, delta
 
     def add(self, unit: int, gain: float, delta: int) -> set[int]:
         """Keep ``unit`` and return the units whose ratio changed."""

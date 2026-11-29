@@ -11,8 +11,8 @@ from typing import Any
 from skim import logger
 from skim.logger import log_error, log_save
 
-_SELECTION_FLAGS = ("theme_mode", "mixed_centroid", "gamma", "tau", "ratio", "max_tokens",
-                    "min_coverage", "cost_exponent", "dependency_penalty", "lexical_weight", "relevance_normalization")
+_SELECTION_FLAGS = ("theme_mode", "tau", "ratio", "max_tokens", "min_coverage", "lexical_weight",
+                    "relevance_normalization")
 
 
 def _parse_assignment(raw: str, flag: str) -> tuple[str, str]:
@@ -163,20 +163,15 @@ def cmd_gui(args: argparse.Namespace) -> None:
 def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("input", help="Markdown or text file to read ('-' reads standard input; .txt is plain text).")
     parser.add_argument("--query", help="Text that orients the selection towards a topic.")
-    parser.add_argument("--theme-mode", choices=("document", "section", "query", "mixed"),
-                        help="Topic vector (default: query when --query is given, else document).")
-    parser.add_argument("--mixed-centroid", choices=("document", "section"),
-                        help="Topic blended with the query in mixed mode.")
-    parser.add_argument("--gamma", type=float, help="Weight of the query in mixed mode, 0 to 1.")
+    parser.add_argument("--theme-mode", choices=("document", "section", "query"),
+                        help="Topic vector (default: the model's calibrated default; else query with --query, else document).")
     parser.add_argument("--tau", type=float,
-                        help="Topic temperature; smaller values focus on the topic (default: pure coverage).")
+                        help="Topic temperature; smaller values focus on the topic (default: the model's calibrated value; "
+                             "without a profile, pure coverage).")
     budget = parser.add_mutually_exclusive_group()
     budget.add_argument("--ratio", type=float, help="Token ceiling as a fraction of the original, in (0, 1].")
     budget.add_argument("--max-tokens", type=int, help="Token ceiling in estimated tokens.")
     budget.add_argument("--min-coverage", type=float, help="Stop when weighted coverage reaches this fraction.")
-    parser.add_argument("--cost-exponent", type=float, help="Exponent of the cost in the gain/cost ratio.")
-    parser.add_argument("--dependency-penalty", type=float,
-                        help="Penalty, 0 to 1, for a unit opening with a connective whose predecessor is cut.")
     parser.add_argument("--lexical-weight", type=float, help="Weight of the bonus for rare terms and numbers.")
     parser.add_argument("--relevance-normalization", choices=("zscore", "rank"), help="Normalisation of adherence.")
     parser.add_argument("--policy", action="append", metavar="KIND=POLICY",

@@ -37,13 +37,15 @@ def document(prose: int, rows: list[int], value: str = "v") -> str:
     return f"# Notes\n\n{sentences}\n\n{table}"
 
 
-def settings(name: str, chunk: int):
-    return make_settings(name, segmentation={"atomic_chunk_tokens": chunk})
+def analysis_with(text: str, name: str, chunk: int, client: FakeEmbeddingClient | None = None):
+    """Analyse ``text`` with coverage pieces of ``chunk`` tokens (0: no pieces)."""
+    with mock.patch.object(subunits, "PIECE_TOKENS", chunk):
+        return analyze_text(text, client=client or TopicClient(), implementation=name, settings=make_settings(name))
 
 
 def run(text: str, name: str, chunk: int, budget: BudgetSpec, params: SelectionParams | None = None):
-    analysis = analyze_text(text, client=TopicClient(), implementation=name, settings=settings(name, chunk))
-    params = params or SelectionParams(dependency_penalty=0.0, lexical_weight=0.0)
+    analysis = analysis_with(text, name, chunk)
+    params = params or SelectionParams(lexical_weight=0.0)
     scores = compute_scores(analysis, params, None)
     real = [analysis.real_section_of(i) for i in range(len(analysis.document.units))]
     layout = Layout(analysis.document, analysis.estimator, real, choose_marker_style(text))
@@ -63,7 +65,7 @@ class AnalysisStructureTest(unittest.TestCase):
         for name in backends():
             with self.subTest(implementation=name):
                 client = TopicClient()
-                analysis = analyze_text(text, client=client, implementation=name, settings=settings(name, 4))
+                analysis = analysis_with(text, name, 4, client)
                 table = len(analysis.document.units) - 1
                 self.assertEqual(analysis.document.units[table].kind, "table")
                 self.assertEqual([p.unit_id for p in analysis.pieces], [table] * 3)
@@ -91,16 +93,16 @@ class AnalysisStructureTest(unittest.TestCase):
         text = document(3, [12, 13, 14])
         for name in backends():
             with self.subTest(implementation=name):
-                off = analyze_text(text, client=TopicClient(), implementation=name, settings=settings(name, 0))
-                on = analyze_text(text, client=TopicClient(), implementation=name, settings=settings(name, 4))
+                off = analysis_with(text, name, 0)
+                on = analysis_with(text, name, 4)
                 self.assertEqual(off.pieces, [])
                 self.assertIsNone(off.piece_vectors)
                 self.assertEqual(off.blocks[0].client_units, off.blocks[0].unit_ids)
                 self.assertEqual(off.blocks[0].client_pieces, [None] * 4)
                 self.assertNotEqual(off.embedding_key, on.embedding_key)
                 prose = "# Notes\n\nFact t1 holds here. Fact t2 holds here.\n"
-                plain = analyze_text(prose, client=TopicClient(), implementation=name, settings=settings(name, 0))
-                default = analyze_text(prose, client=TopicClient(), implementation=name, settings=settings(name, 40))
+                plain = analysis_with(prose, name, 0)
+                default = analysis_with(prose, name, 40)
                 self.assertEqual(plain.embedding_key, default.embedding_key)
                 self.assertEqual(default.pieces, [])
 
@@ -183,7 +185,7 @@ class SelectionWithPiecesTest(unittest.TestCase):
         for name in backends():
             with self.subTest(implementation=name):
                 analysis, scores, layout, _o = run(self.TEXT, name, 4, BudgetSpec(min_coverage=0.9))
-                params = SelectionParams(dependency_penalty=0.0, lexical_weight=0.0)
+                params = SelectionParams(lexical_weight=0.0)
                 steps, _initial = full_order(analysis, scores, params, layout)
                 kept = [False] * len(analysis.document.units)
                 for step in steps:

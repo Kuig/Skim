@@ -3,7 +3,7 @@ from __future__ import annotations
 import statistics
 import unittest
 
-from skim import logger
+from skim import logger, selection
 from skim.errors import BudgetTooSmallError
 from skim.models import BudgetSpec, SelectionParams
 from skim.scoring import compute_scores, lexical_scores, unit_policy
@@ -72,10 +72,9 @@ class CeilingTest(unittest.TestCase):
     def test_never_exceeds_ceiling(self) -> None:
         for name in backends():
             for ratio in (0.3, 0.45, 0.6, 0.8, 0.95):
-                for exponent in (0.0, 1.0, 2.0):
-                    with self.subTest(implementation=name, ratio=ratio, r=exponent):
-                        params = SelectionParams(budget=BudgetSpec(ratio=ratio), cost_exponent=exponent,
-                                                 dependency_penalty=0.5, lexical_weight=0.5)
+                for lexical in (0.0, 0.5, 2.0):
+                    with self.subTest(implementation=name, ratio=ratio, lexical=lexical):
+                        params = SelectionParams(budget=BudgetSpec(ratio=ratio), lexical_weight=lexical)
                         _a, _s, layout, outcome = run_selection(self.TEXT, params=params, implementation=name)
                         self.assertIsNotNone(outcome.budget_tokens)
                         self.assertLessEqual(rendered_tokens(layout, outcome), outcome.budget_tokens)
@@ -123,7 +122,7 @@ class SingleUnitComparisonTest(unittest.TestCase):
             text = "# T\n\n" + " ".join([long[0], long[1], "Hi.", long[2], long[3]])
             explicit = {s: topic_vector(0, k + 1, spread=0.01) for k, s in enumerate(long)}
             explicit["Hi."] = topic_vector(3)
-            params = SelectionParams(cost_exponent=1.0, dependency_penalty=0.0)
+            params = SelectionParams()
             analysis, _s, layout, _o = run_selection(text, params=params, explicit=explicit)
             only_first = [True, False, False, False, False]
             budget = layout.estimator.from_chars(layout.rendered_length(only_first))
@@ -248,21 +247,40 @@ class DependencyTest(unittest.TestCase):
         FILLER_TWO: topic_vector(2),
     }
 
-    def test_penalty_demotes_dependent_unit(self) -> None:
+    def test_dependent_unit_waits_for_its_predecessor(self) -> None:
         logger.set_backend("silent")
         try:
             for name in backends():
                 with self.subTest(implementation=name):
+                    # the independent twin is taken first; the dependent one has no coverage gain
+                    # while its predecessor is cut, so it comes only after it
                     analysis, scores, _l, outcome = run_selection(
-                        self.TEXT, params=SelectionParams(dependency_penalty=0.0), explicit=self.EXPLICIT,
+                        self.TEXT, params=SelectionParams(lexical_weight=0.0), explicit=self.EXPLICIT,
                         implementation=name)
                     self.assertEqual(scores.predecessor[1], 0)
                     self.assertIsNone(scores.predecessor[2])
-                    self.assertLess(outcome.rank[1], outcome.rank[2])
-                    _a, _s, _l, outcome = run_selection(
-                        self.TEXT, params=SelectionParams(dependency_penalty=0.6), explicit=self.EXPLICIT,
-                        implementation=name)
                     self.assertLess(outcome.rank[2], outcome.rank[1])
+                    self.assertLess(outcome.rank[0], outcome.rank[1])
+        finally:
+            logger.set_backend("console")
+
+    def test_only_the_lexical_bonus_counts_while_the_predecessor_is_cut(self) -> None:
+        logger.set_backend("silent")
+        try:
+            for name in backends():
+                with self.subTest(implementation=name):
+                    analysis, scores, layout, _o = run_selection(
+                        self.TEXT, params=SelectionParams(lexical_weight=0.0), explicit=self.EXPLICIT,
+                        implementation=name)
+                    greedy = selection._Greedy(analysis, scores, SelectionParams(lexical_weight=0.0), layout)
+                    ratio, gain, _delta = greedy.ratio(1)
+                    self.assertGreater(gain, 0)
+                    self.assertEqual(ratio, 0.0)
+                    params = SelectionParams(lexical_weight=1.0)
+                    greedy = selection._Greedy(analysis, scores, params, layout)
+                    ratio, _gain, delta = greedy.ratio(1)
+                    cost = max(delta / layout.estimator.chars_per_token, selection.MIN_COST_TOKENS)
+                    self.assertAlmostEqual(ratio, scores.bonus[1] / cost, places=12)
         finally:
             logger.set_backend("console")
 
@@ -284,17 +302,11 @@ class ListItemDependencyTest(unittest.TestCase):
         try:
             for name in backends():
                 with self.subTest(implementation=name):
-                    # without the penalty the cheap tail is taken before its costly head
-                    analysis, scores, _l, free = run_selection(
-                        self.TEXT, params=SelectionParams(dependency_penalty=0.0), explicit=self.EXPLICIT,
-                        implementation=name)
+                    # the cheap tail waits for its costly head
+                    analysis, scores, _l, strict = run_selection(
+                        self.TEXT, params=SelectionParams(), explicit=self.EXPLICIT, implementation=name)
                     self.assertEqual(scores.predecessor[1], 0)
                     self.assertIsNone(scores.predecessor[2])
-                    self.assertLess(free.rank[1], free.rank[0])
-                    # with the full penalty the tail waits for its head
-                    _a, _s, _l, strict = run_selection(
-                        self.TEXT, params=SelectionParams(dependency_penalty=1.0), explicit=self.EXPLICIT,
-                        implementation=name)
                     self.assertLess(strict.rank[0], strict.rank[1])
         finally:
             logger.set_backend("console")
@@ -340,14 +352,12 @@ class ScoringTest(unittest.TestCase):
 
     def test_theme_modes(self) -> None:
         analysis = analyze_text(self.TEXT)
-        for mode, query in (("document", None), ("section", None), ("query", "alpha"), ("mixed", "alpha")):
-            for scope in ("document", "section"):
-                with self.subTest(mode=mode, scope=scope):
-                    params = SelectionParams(theme_mode=mode, mixed_centroid=scope, gamma=0.7)
-                    scores = compute_scores(analysis, params, query)
-                    self.assertEqual(scores.theme_mode, mode)
-                    self.assertEqual(len(scores.relevance), 5)
-                    self.assertAlmostEqual(statistics.fmean(scores.relevance), 0.0, places=9)
+        for mode, query in (("document", None), ("section", None), ("query", "alpha")):
+            with self.subTest(mode=mode):
+                scores = compute_scores(analysis, SelectionParams(theme_mode=mode), query)
+                self.assertEqual(scores.theme_mode, mode)
+                self.assertEqual(len(scores.relevance), 5)
+                self.assertAlmostEqual(statistics.fmean(scores.relevance), 0.0, places=9)
 
     def test_rank_normalisation_and_flat_cosines(self) -> None:
         analysis = analyze_text(self.TEXT)

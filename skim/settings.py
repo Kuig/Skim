@@ -81,8 +81,7 @@ _GEMMA_QUERY_PREFIX = "task: search result | query: "
 
 def _calibrated(min_coverage: float) -> dict[str, Any]:
     """Selection defaults calibrated without a query: section topic, ``tau`` 3, the model's coverage target."""
-    return {"theme_mode": "section", "tau": 3.0, "budget": {"min_coverage": min_coverage},
-            "dependency_penalty": 1.0, "lexical_weight": 0.5}
+    return {"theme_mode": "section", "tau": 3.0, "budget": {"min_coverage": min_coverage}, "lexical_weight": 0.5}
 
 
 def _calibrated_query() -> dict[str, Any]:
@@ -217,11 +216,6 @@ class SegmentationSettings:
             (bibliography, external links...), compared after normalisation
             (case, accents, numbering, markup and a final colon ignored);
             ``None`` uses the built-in multilingual list.
-        atomic_chunk_tokens: Tables and code blocks longer than this are
-            represented in the coverage by pieces of about this size (rows or
-            lines), so a large block weighs as much as the text it holds. The
-            block is still kept or cut whole. ``0`` treats every block as one
-            unit of coverage.
     """
 
     default_language: str = "en"
@@ -229,7 +223,6 @@ class SegmentationSettings:
     min_section_units: int = 3
     split_list_items: bool = True
     reference_headings: list[str] | None = None
-    atomic_chunk_tokens: int = 40
 
 
 @dataclass
@@ -442,11 +435,6 @@ class SkimSettings:
             raise ConfigurationError(
                 f"segmentation.split_list_items must be true or false, got {seg.split_list_items!r}."
             )
-        if isinstance(seg.atomic_chunk_tokens, bool) or not isinstance(seg.atomic_chunk_tokens, int) \
-                or seg.atomic_chunk_tokens < 0:
-            raise ConfigurationError(
-                f"segmentation.atomic_chunk_tokens must be a non-negative integer, got {seg.atomic_chunk_tokens!r}."
-            )
         if seg.reference_headings is not None and (
             not isinstance(seg.reference_headings, list)
             or not all(isinstance(h, str) and h.strip() for h in seg.reference_headings)
@@ -473,7 +461,7 @@ def _check_selection(overrides: Any, where: str, query: bool = False) -> None:
     """Check a partial selection section over the built-in defaults.
 
     A section for calls with a query is checked as if a query were given, so
-    that the ``query`` and ``mixed`` theme modes are accepted.
+    that the ``query`` theme mode is accepted.
     """
     try:
         apply_selection(SelectionParams(), overrides, where).validate("query" if query else None)

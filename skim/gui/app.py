@@ -130,9 +130,8 @@ def _model_picker(settings: SkimSettings) -> tuple[str, int | None]:
 
 def _selection_widget_keys() -> list[str]:
     """Session keys of every selection control, reset when model defaults are loaded."""
-    return ["theme_mode", "gamma", "mixed_centroid", "use_tau", "tau", "budget_mode", "budget_min_coverage",
-            "budget_ratio", "budget_tokens", "cost_exponent", "dependency_penalty", "lexical_weight",
-            "normalization", *(f"policy_{kind}" for kind in POLICY_KEYS)]
+    return ["theme_mode", "use_tau", "tau", "budget_mode", "budget_min_coverage", "budget_ratio", "budget_tokens",
+            "lexical_weight", "normalization", *(f"policy_{kind}" for kind in POLICY_KEYS)]
 
 
 def _on_model_change(settings: SkimSettings) -> None:
@@ -291,33 +290,22 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
 
         st.header("Selection")
         defaults = _current_defaults(settings)
-        theme = st.segmented_control("Theme", ["auto", "document", "section", "query", "mixed"],
+        theme = st.segmented_control("Theme", ["auto", "document", "section", "query"],
                                      default=defaults.theme_mode or "auto", key="theme_mode",
                                      help=HELP["theme_mode"])
         with st.form("query_form", border=False):
             st.text_input("Query", key="query_input", help=HELP["query_input"])
             st.form_submit_button("Apply query", help=HELP["apply_query"], on_click=_apply_query)
-        gamma, centroid = defaults.gamma, defaults.mixed_centroid
-        if theme == "mixed":
-            gamma = st.slider("Query weight (γ)", 0.0, 1.0, defaults.gamma, 0.05, key="gamma",
-                              help=HELP["gamma"])
-            centroid = st.segmented_control("Blended topic", ["document", "section"],
-                                            default=defaults.mixed_centroid, key="mixed_centroid",
-                                            help=HELP["mixed_centroid"])
         tau = None
         if st.toggle("Topic weighting (τ)", value=defaults.tau is not None, key="use_tau",
                      help=HELP["use_tau"]):
             start = defaults.tau if defaults.tau in TAU_CHOICES else 0.5
             tau = st.select_slider("τ (smaller = more focused)", TAU_CHOICES, value=start, key="tau",
                                    help=HELP["tau"])
-        if tau is None and (st.session_state["applied_query"].strip() or theme in ("section", "query", "mixed")):
+        if tau is None and (st.session_state["applied_query"].strip() or theme in ("section", "query")):
             st.caption(TAU_OFF_NOTE)
         budget = _budget_controls(defaults.budget)
         with st.expander("More parameters"):
-            cost = st.slider("Cost exponent (r)", 0.0, 3.0, defaults.cost_exponent, 0.1, key="cost_exponent",
-                             help=HELP["cost_exponent"])
-            penalty = st.slider("Dependency penalty (p)", 0.0, 1.0, defaults.dependency_penalty, 0.05,
-                                key="dependency_penalty", help=HELP["dependency_penalty"])
             lexical = st.slider("Lexical weight", 0.0, 2.0, defaults.lexical_weight, 0.1, key="lexical_weight",
                                 help=HELP["lexical_weight"])
             normalization = st.segmented_control("Adherence normalisation", ["zscore", "rank"],
@@ -329,12 +317,8 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
                         for kind in POLICY_KEYS}
         params = SelectionParams(
             theme_mode=None if theme in (None, "auto") else theme,
-            mixed_centroid=centroid or "document",
-            gamma=gamma,
             tau=tau,
             budget=budget,
-            cost_exponent=cost,
-            dependency_penalty=penalty,
             lexical_weight=lexical,
             relevance_normalization=normalization or "zscore",
             atomic_policies=policies,

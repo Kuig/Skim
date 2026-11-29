@@ -41,14 +41,13 @@ HELP: dict[str, str] = {
         "central to what the document is about.\n"
         "- **section**: the topic of the unit's own section, embedded from its text; favours the "
         "sentences closest to what each section is about.\n"
-        "- **query**: the applied query.\n"
-        "- **mixed**: a blend of the query and the document or section topic (see the query weight).\n\n"
+        "- **query**: the applied query.\n\n"
         "It changes which units are kept only with topic weighting (τ) on; otherwise it changes "
         "only the adherence heatmap."
     ),
     "query_input": (
         "Text describing what matters, used once you press **Apply query** (a new query costs one "
-        "embedding). It is the topic in the auto and query themes and part of it in mixed. It changes "
+        "embedding). It is the topic in the auto and query themes. It changes "
         "which units are kept only with topic weighting (τ) on."
     ),
     "apply_query": (
@@ -56,8 +55,6 @@ HELP: dict[str, str] = {
         "defaults: with **Load model defaults** on, adding or removing the query resets the controls "
         "to that set."
     ),
-    "gamma": "Share of the query in the mixed topic: 0 is the document or section topic alone, 1 the query alone.",
-    "mixed_centroid": "Topic blended with the query: the whole document's, or the unit's own section's.",
     "use_tau": (
         "**Off**: every unit weighs the same and the selection is pure coverage of the document, "
         "whatever the theme or query.\n\n"
@@ -97,19 +94,6 @@ HELP: dict[str, str] = {
         "a tokenizer count). Headings, kept blocks and markers count too."
     ),
     # More parameters
-    "cost_exponent": (
-        "How much length counts against a unit: each step keeps the unit with the best "
-        "gain / cost^r.\n\n"
-        "- **0**: length is ignored, long and rich units win.\n"
-        "- **1**: value per token.\n"
-        "- **2 or more**: short sentences are strongly preferred."
-    ),
-    "dependency_penalty": (
-        "Discourages keeping a sentence that leans on the one before it (it opens with \"However\", "
-        "\"This\", \"Inoltre\"..., or it is a later sentence of a split list item) while that one is cut, "
-        "which would leave it dangling. 0 has no "
-        "effect; 1 removes all its coverage gain until its predecessor is kept."
-    ),
     "lexical_weight": (
         "Bonus for units with rare terms, numbers and capitalised names, details that embeddings tend "
         "to overlook. 0 is off; about 0.5 helps keep figures and names; high values let rare words "

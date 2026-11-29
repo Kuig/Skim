@@ -63,13 +63,13 @@ class SettingsLoadTest(unittest.TestCase):
 
     def test_selection_defaults_precedence(self) -> None:
         defaults = SkimSettings().selection_defaults()
-        self.assertEqual((defaults.budget.value, defaults.dependency_penalty, defaults.lexical_weight), (0.87, 1.0, 0.5))
+        self.assertEqual((defaults.budget.value, defaults.lexical_weight), (0.87, 0.5))
         self.assertEqual((defaults.theme_mode, defaults.tau), ("section", 3.0))
         gemma = SkimSettings().selection_defaults("embeddinggemma-2:270m")
         self.assertEqual(gemma.budget.value, 0.93)
         self.assertEqual(SkimSettings().selection_defaults("embeddinggemma:latest").budget.value, 0.84)
         unknown = SkimSettings().selection_defaults("some-model")
-        self.assertEqual((unknown.budget.value, unknown.dependency_penalty, unknown.lexical_weight), (0.9, 1.0, 0.5))
+        self.assertEqual((unknown.budget.value, unknown.lexical_weight), (0.9, 0.5))
         self.assertEqual((unknown.theme_mode, unknown.tau), (None, None))
         settings = SkimSettings.load(_write(self.dir, {"selection": {"lexical_weight": 0.2}}))
         self.assertEqual(settings.explicit_selection, frozenset({"lexical_weight"}))
@@ -78,7 +78,7 @@ class SettingsLoadTest(unittest.TestCase):
         self.assertEqual(settings.selection_defaults(include_file=False).lexical_weight, 0.5)
         custom = SkimSettings.load(_write(self.dir, {"embedding": {"models": {"bge-m3": {"selection": {"tau": 0.4}}}}}))
         params = custom.selection_defaults()
-        self.assertEqual((params.tau, params.budget.value, params.dependency_penalty), (0.4, 0.9, 1.0))
+        self.assertEqual((params.tau, params.budget.value, params.theme_mode), (0.4, 0.9, None))
         self.assertEqual(custom.embedding.models["bge-m3"].context_tokens, 8192)
 
     def test_profile_key(self) -> None:
@@ -113,6 +113,20 @@ class SettingsLoadTest(unittest.TestCase):
         messages = " ".join(call.args[0] for call in warn.call_args_list)
         self.assertIn("bogus", messages)
         self.assertIn("nonsense", messages)
+
+    def test_removed_keys_are_dropped_with_warning(self) -> None:
+        # parameters removed after calibration: an old file still loads
+        path = _write(self.dir, {"selection": {"gamma": 0.2, "mixed_centroid": "section", "cost_exponent": 1.5,
+                                               "dependency_penalty": 0.3, "theme_source": "centroid"},
+                                 "segmentation": {"atomic_chunk_tokens": 20}})
+        with mock.patch.object(settings_module, "log_warning") as warn:
+            settings = SkimSettings.load(path)
+        self.assertEqual(settings, SkimSettings())
+        self.assertEqual(settings.explicit_selection, frozenset())
+        messages = " ".join(call.args[0] for call in warn.call_args_list)
+        for key in ("gamma", "mixed_centroid", "cost_exponent", "dependency_penalty", "theme_source",
+                    "atomic_chunk_tokens"):
+            self.assertIn(key, messages)
 
     def test_model_entries_merge_over_builtin(self) -> None:
         path = _write(self.dir, {"embedding": {"models": {
@@ -151,9 +165,6 @@ class SettingsLoadTest(unittest.TestCase):
             {"segmentation": {"default_language": "fr"}},
             {"segmentation": {"max_section_tokens": 0}},
             {"segmentation": {"split_list_items": "yes"}},
-            {"segmentation": {"atomic_chunk_tokens": -1}},
-            {"segmentation": {"atomic_chunk_tokens": True}},
-            {"segmentation": {"atomic_chunk_tokens": 2.5}},
             {"segmentation": {"reference_headings": "References"}},
             {"segmentation": {"reference_headings": ["References", ""]}},
             {"selection": {"atomic_policies": {"references": "maybe"}}},
@@ -166,7 +177,10 @@ class SettingsLoadTest(unittest.TestCase):
             {"languages": {"en": {"token_chars": 0}}},
             {"state": {"max_results": 0}},
             {"selection": {"budget": {"ratio": 0.5, "max_tokens": 100}}},
-            {"selection": {"gamma": 2}},
+            {"selection": {"lexical_weight": -1}},
+            {"embedding": {"models": {"bge-m3": {"selection": {"dependency_penalty": 1.0}}}}},
+            {"query_selection": {"cost_exponent": 1.0}},
+            {"selection": {"theme_mode": "mixed"}},
             {"selection": {"atomic_policies": {"code": "maybe"}}},
             {"embedding": "not an object"},
             {"embedding": {"models": {"x": 3}}},

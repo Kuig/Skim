@@ -43,7 +43,7 @@ A model name is matched exactly, then without its `:tag`, then by the longest pr
 | `mxbai-embed-large` | none | `Represent this sentence for searching relevant passages: ` | 512 |
 
 The calibrated models share the same shape of defaults, listed below.
-- Without a query: the section topic with `tau` 3, `dependency_penalty` 1.0 and `lexical_weight` 0.5.
+- Without a query: the section topic with `tau` 3 and `lexical_weight` 0.5.
 - With a query (`query_selection`): the query topic (`"theme_mode": null` undoes `section`) with `tau` 0.3, rank normalisation and a 30% ceiling, because `min_coverage` saturates with a small `tau`.
 
 They differ only in the coverage target. The same length, about half of the original, needs a different target on each model, because their similarity ranges differ.
@@ -67,8 +67,7 @@ They differ only in the coverage target. The same length, about half of the orig
 | `default_language` | `"en"` | Language when detection is inconclusive; must have an entry in `languages`. |
 | `max_section_tokens` | `1200` | A section's own content above this size is split into synthetic sections. |
 | `min_section_units` | `3` | Smallest synthetic section, in units. |
-| `split_list_items` | `true` | Split each list item into sentences, like a paragraph; the sentences after the first lean on it, like a sentence opening with a connective (see `dependency_penalty`). `false` keeps every item as one unit. |
-| `atomic_chunk_tokens` | `40` | Tables and code blocks longer than this are represented in the coverage by pieces of about this size (groups of rows, each with the header row, or groups of lines), so a large block weighs as much as the text it holds and is no longer always cut for its cost. All the pieces of a block weigh together at most as much as two units, so a long code block cannot outweigh the prose around it. The block is still kept or cut whole. Changing it re-embeds the document. `0` treats every block as one unit of coverage. |
+| `split_list_items` | `true` | Split each list item into sentences, like a paragraph; the sentences after the first lean on it, like a sentence opening with a connective: they are not kept while the first one is cut. `false` keeps every item as one unit. |
 | `reference_headings` | `null` | Heading titles that mark a reference section (its subsections included). `null` uses the built-in list, matched in every language: References, Bibliography, Works cited, Sources, See also, External links, Further reading and their Italian, French, German, Spanish and Portuguese equivalents (Bibliografia, Riferimenti, Fonti, Collegamenti esterni, Einzelnachweise, Weblinks...). A list replaces it. Titles are compared ignoring case, accents, a leading section number (`7.`, `IV.`), inline markup and a final colon; "Notes" is not in the list. |
 
 ## `languages.<code>`
@@ -98,14 +97,10 @@ Keep in this section only what you want to pin for every model: a file copied wh
 
 | Key | Default | Description |
 |---|---|---|
-| `theme_mode` | `null` | `document`, `section`, `query`, `mixed`; `null` means `query` with a query, else `document`. The document and section topics are the embedding of each section's text, the document's being the length-weighted mean of its sections'. They follow what the text is about, so thesis and definition sentences gain adherence and generic sentences and boilerplate lose it. Reference material and front matter are never part of the passages, whatever the policies; a section with nothing else takes its nearest ancestor's topic, else the document's. The passages are embedded once per analysis, the first time a topic is needed (about 15% more embedding time). The topic changes the selection only with `tau`; without it, only the reported adherence. |
-| `mixed_centroid` | `"document"` | Topic blended with the query in `mixed` mode: the `document`'s or the unit's `section`'s. |
-| `gamma` | `0.5` | Weight of the query in `mixed` mode. |
+| `theme_mode` | `null` | `document`, `section`, `query`; `null` means `query` with a query, else `document`. The document and section topics are the embedding of each section's text, the document's being the length-weighted mean of its sections'. They follow what the text is about, so thesis and definition sentences gain adherence and generic sentences and boilerplate lose it. Reference material and front matter are never part of the passages, whatever the policies; a section with nothing else takes its nearest ancestor's topic, else the document's. The passages are embedded once per analysis, the first time a topic is needed (about 15% more embedding time). The topic changes the selection only with `tau`; without it, only the reported adherence. |
 | `tau` | `null` | Topic temperature; `null` gives uniform weights (pure coverage). |
 | `budget` | `{"min_coverage": 0.9}` | One of `ratio` (0 to 1], `max_tokens`, `min_coverage` (0 to 1]. The calibrated models have their own target. |
-| `cost_exponent` | `1.0` | Exponent `r` of the cost in the gain/cost ratio; 0 ignores length. |
-| `dependency_penalty` | `1.0` | Factor `p` removed from the gain of a dependent unit whose predecessor is cut. A unit is dependent when it opens with a connective of its language, or when it is a later sentence of a list item split into sentences. |
-| `lexical_weight` | `0.5` | Weight of the bonus for rare terms, numbers and capitalised words. The bonus is scaled by the unit's topic weight, so with `tau` it only rewards on-topic units. |
+| `lexical_weight` | `0.5` | Weight of the bonus for rare terms, numbers and capitalised words. The bonus is scaled by the unit's topic weight, so with `tau` it only rewards on-topic units. A unit is dependent when it opens with a connective of its language, or when it is a later sentence of a list item split into sentences. A dependent unit whose predecessor is cut gets no coverage gain, only its lexical bonus, so it is kept after its predecessor or not at all. |
 | `relevance_normalization` | `"zscore"` | `zscore` or `rank`. |
 | `atomic_policies` | see below | `keep`, `drop` or `select` per atomic block kind, and for `references`. |
 

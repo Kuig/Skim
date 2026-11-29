@@ -2,7 +2,7 @@
 
 :func:`prepare_analysis` does every step that needs the embedding model and
 returns an :class:`AnalysisData` that the selection phase reuses as is.
-Changing any selection parameter (theme mode, ``tau``, ``gamma``, budget,
+Changing any selection parameter (theme mode, ``tau``, budget,
 policies, penalties) reuses the same analysis without new embeddings; a new
 query costs exactly one embedding, and a query already seen costs none. The
 text themes (the document and section topics) are embedded the first time
@@ -285,8 +285,7 @@ def prepare_analysis(
     pieces = [
         CoveragePiece(unit.id, piece)
         for unit in doc.units
-        for piece in coverage_pieces(unit.kind, text[unit.start:unit.end], estimator,
-                                     settings.segmentation.atomic_chunk_tokens)
+        for piece in coverage_pieces(unit.kind, text[unit.start:unit.end], estimator)
     ]
     texts = [u.embed_text for u in doc.units] + [p.text for p in pieces]
     labels = [u.id for u in doc.units] + [p.unit_id for p in pieces]

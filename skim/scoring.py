@@ -2,16 +2,14 @@
 
 **Topic vector.** ``document``: the document's text theme; ``section``: the
 text theme of the unit's own (real, titled or root) section; ``query``: the
-query embedding; ``mixed``: ``norm(gamma * q + (1 - gamma) * t)`` with ``t``
-the document or section theme. Text themes are the embeddings of each
+query embedding. Text themes are the embeddings of each
 section's text and their length-weighted mean (see
 :meth:`AnalysisData.text_themes`): they follow what the text is about rather
 than the average of its sentences, so thesis and definition sentences rank
 higher and generic ones lower. A section without a passage of its own (only
 reference material or front matter) takes the theme of its nearest ancestor
 that has one, else the document's. A document without any passage has no
-topic: every cosine is 0, so the weights are uniform (as without ``tau``),
-and ``mixed`` uses the query alone.
+topic: every cosine is 0, so the weights are uniform (as without ``tau``).
 
 **Adherence.** ``rel(i)`` is the raw cosine between the unit and its topic
 vector, normalised over all units of the document so that ``tau`` means the
@@ -119,7 +117,7 @@ def compute_scores(analysis: AnalysisData, params: SelectionParams, query: str |
     mode = params.effective_theme_mode(query)
     policy = [unit_policy(u.kind, params, u.reference) for u in doc.units]
     universe = [i for i, p in enumerate(policy) if p != "drop"]
-    cosine = _topic_cosines(analysis, params, query, mode)
+    cosine = _topic_cosines(analysis, query, mode)
     relevance = _normalise(cosine, params.relevance_normalization)
     weights = _weights(relevance, universe, params.tau, len(doc.units))
     predecessor: list[int | None] = [None] * len(doc.units)
@@ -139,18 +137,16 @@ def compute_scores(analysis: AnalysisData, params: SelectionParams, query: str |
     )
 
 
-def _topic_cosines(analysis: AnalysisData, params: SelectionParams, query: str | None, mode: str) -> list[float]:
+def _topic_cosines(analysis: AnalysisData, query: str | None, mode: str) -> list[float]:
     backend = analysis.backend
     vectors = analysis.vectors
     n = len(analysis.document.units)
     if n == 0:
         return []
-    query_vector = analysis.query_vector(query) if mode in ("query", "mixed") and query else None
     if mode == "query":
-        return backend.cosines(vectors, list(range(n)), query_vector)
-    scope = "section" if mode == "section" else (params.mixed_centroid if mode == "mixed" else "document")
+        return backend.cosines(vectors, list(range(n)), analysis.query_vector(query))
     section_themes, document_theme = analysis.text_themes()
-    if scope == "document":
+    if mode == "document":
         groups = {0: list(range(n))}
         topics: dict[int, list[float] | None] = {0: document_theme}
     else:
@@ -161,10 +157,6 @@ def _topic_cosines(analysis: AnalysisData, params: SelectionParams, query: str |
     result = [0.0] * n
     for key, members in groups.items():
         topic = topics[key]
-        if mode == "mixed":
-            topic = query_vector if topic is None else backend.normalize(
-                [params.gamma * q + (1 - params.gamma) * c for q, c in zip(query_vector, topic)]
-            )
         if topic is None:
             continue
         for i, value in zip(members, backend.cosines(vectors, members, topic)):

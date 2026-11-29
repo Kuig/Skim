@@ -78,7 +78,7 @@ class TextThemesTest(unittest.TestCase):
                 expected = sum(a * b for a, b in zip(analysis.backend.row(analysis.vectors, unit), document))
                 self.assertAlmostEqual(text.cosine[unit], expected, places=9)
 
-    def test_section_and_mixed_modes(self) -> None:
+    def test_section_mode(self) -> None:
         for name in backends():
             with self.subTest(implementation=name):
                 analysis, _client = self._analysis(name)
@@ -88,8 +88,6 @@ class TextThemesTest(unittest.TestCase):
                     vector = sections[analysis.real_section_of(unit)]
                     expected = sum(a * b for a, b in zip(analysis.backend.row(analysis.vectors, unit), vector))
                     self.assertAlmostEqual(scores.cosine[unit], expected, places=9)
-                mixed = compute_scores(analysis, SelectionParams(theme_mode="mixed"), "dogs")
-                self.assertEqual(mixed.theme_mode, "mixed")
 
     def test_long_section_is_split_whatever_the_policy(self) -> None:
         long_text = "# Long\n\n" + " ".join(f"Sentence number {k} about rivers." for k in range(60)) + "\n"
@@ -145,9 +143,10 @@ class TextThemesTest(unittest.TestCase):
                 self.assertEqual(len(scores.cosine), len(analysis.document.units))
                 self.assertTrue(all(c == 0.0 for c in scores.cosine))
                 self.assertEqual([scores.weights[i] for i in scores.universe], [1.0] * len(scores.universe))
-        mixed = compute_scores(analysis, SelectionParams(theme_mode="mixed", atomic_policies=policies), "titles")
+        with_query = compute_scores(analysis, SelectionParams(theme_mode="query", atomic_policies=policies), "titles")
         query = analysis.query_vector("titles")
-        self.assertAlmostEqual(mixed.cosine[0], cosine(analysis.backend.row(analysis.vectors, 0), query), places=9)
+        self.assertAlmostEqual(with_query.cosine[0], cosine(analysis.backend.row(analysis.vectors, 0), query),
+                               places=9)
 
 
 if __name__ == "__main__":

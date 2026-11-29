@@ -45,23 +45,25 @@ class SelectionParamsTest(unittest.TestCase):
         self.assertEqual(params.effective_theme_mode("topic"), "query")
         self.assertEqual(SelectionParams(theme_mode="section").effective_theme_mode("topic"), "section")
 
-    def test_query_modes_need_a_query(self) -> None:
-        for mode in ("query", "mixed"):
-            with self.subTest(mode=mode):
-                with self.assertRaises(ParameterError):
-                    SelectionParams(theme_mode=mode).validate(None)
-                with self.assertRaises(ParameterError):
-                    SelectionParams(theme_mode=mode).validate("   ")
-                SelectionParams(theme_mode=mode).validate("a query")
+    def test_query_mode_needs_a_query(self) -> None:
+        with self.assertRaises(ParameterError):
+            SelectionParams(theme_mode="query").validate(None)
+        with self.assertRaises(ParameterError):
+            SelectionParams(theme_mode="query").validate("   ")
+        SelectionParams(theme_mode="query").validate("a query")
+
+    def test_mixed_mode_is_gone(self) -> None:
+        with self.assertRaises(ParameterError):
+            SelectionParams(theme_mode="mixed").validate("a query")
+        for removed in ("gamma", "mixed_centroid", "cost_exponent", "dependency_penalty"):
+            with self.subTest(parameter=removed):
+                with self.assertRaises(TypeError):
+                    SelectionParams(**{removed: 1})
 
     def test_invalid_values(self) -> None:
         cases = [
             SelectionParams(theme_mode="topic"),
-            SelectionParams(mixed_centroid="paragraph"),
-            SelectionParams(gamma=-0.1),
             SelectionParams(tau=0),
-            SelectionParams(cost_exponent=-1),
-            SelectionParams(dependency_penalty=1.5),
             SelectionParams(lexical_weight=-1),
             SelectionParams(relevance_normalization="minmax"),
             SelectionParams(atomic_policies={"video": "keep"}),

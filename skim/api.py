@@ -130,14 +130,10 @@ def build_params(
     *,
     query: str | None = None,
     theme_mode: str | None = None,
-    mixed_centroid: str | None = None,
-    gamma: float | None = None,
     tau: float | None = None,
     ratio: float | None = None,
     max_tokens: int | None = None,
     min_coverage: float | None = None,
-    cost_exponent: float | None = None,
-    dependency_penalty: float | None = None,
     lexical_weight: float | None = None,
     relevance_normalization: str | None = None,
     atomic_policies: dict[str, str] | None = None,
@@ -157,9 +153,7 @@ def build_params(
     """
     base = (settings or SkimSettings()).selection_defaults(query=_has_query(query))
     params = replace(base, budget=replace(base.budget), atomic_policies=dict(base.atomic_policies))
-    for name, value in (("theme_mode", theme_mode), ("mixed_centroid", mixed_centroid), ("gamma", gamma),
-                        ("tau", tau), ("cost_exponent", cost_exponent),
-                        ("dependency_penalty", dependency_penalty), ("lexical_weight", lexical_weight),
+    for name, value in (("theme_mode", theme_mode), ("tau", tau), ("lexical_weight", lexical_weight),
                         ("relevance_normalization", relevance_normalization)):
         if value is not None:
             setattr(params, name, value)

@@ -74,13 +74,14 @@ class PrecedenceTest(unittest.TestCase):
             {"query_selection": {"tau": -1}},
             {"query_selection": {"colour": 1}},
             {"query_selection": []},
-            {"embedding": {"models": {"m": {"query_selection": {"gamma": 3}}}}},
+            {"embedding": {"models": {"m": {"query_selection": {"lexical_weight": -3}}}}},
+            {"embedding": {"models": {"m": {"query_selection": {"gamma": 0.5}}}}},
         ):
             with self.subTest(data=data):
                 with self.assertRaises(ConfigurationError):
                     settings_with(**data)
-        # query and mixed modes are fine in a query layer
-        settings_with(query_selection={"theme_mode": "mixed"})
+        # the query mode is fine in a query layer
+        settings_with(query_selection={"theme_mode": "query"})
 
     def test_save_and_load(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

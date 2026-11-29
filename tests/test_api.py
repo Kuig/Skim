@@ -116,8 +116,8 @@ class ExtractiveInvariantTest(ApiTestCase):
         for seed in range(25):
             text = generated_document(seed)
             for k, budget in enumerate(budgets):
-                params = SelectionParams(budget=budget, tau=[None, 0.5][k % 2], dependency_penalty=0.4,
-                                         lexical_weight=0.3 * (k % 2), cost_exponent=[1.0, 0.5, 2.0][k % 3])
+                params = SelectionParams(budget=budget, tau=[None, 0.5, 3.0][k % 3],
+                                         lexical_weight=0.3 * (k % 2), theme_mode=[None, "section"][k % 2])
                 with self.subTest(seed=seed, budget=budget):
                     try:
                         result = self.run_condense(text, params=params)
@@ -327,7 +327,7 @@ class EdgeCaseTest(ApiTestCase):
         with self.assertRaises(ParameterError):
             self.run_condense(params=SelectionParams(theme_mode="query"))
         with self.assertRaises(ParameterError):
-            self.run_condense(params=SelectionParams(theme_mode="mixed"))
+            self.run_condense(params=SelectionParams(theme_mode="mixed"), query="cosine")
         with self.assertRaises(ParameterError):
             condense(None, settings=make_settings(), client=FakeEmbeddingClient(), store=self.store)
 
@@ -355,7 +355,7 @@ class DeterminismTest(ApiTestCase):
         for name in backends():
             for seed in range(6):
                 text = generated_document(seed)
-                params = SelectionParams(budget=BudgetSpec(ratio=0.5), tau=0.5, dependency_penalty=0.3)
+                params = SelectionParams(budget=BudgetSpec(ratio=0.5), tau=0.5, lexical_weight=0.3)
                 try:
                     results.append((name, seed, self.run_condense(text, implementation=name, params=params)))
                 except BudgetTooSmallError:
@@ -387,9 +387,9 @@ class SeparationTest(ApiTestCase):
         variants = [
             SelectionParams(tau=0.3),
             SelectionParams(tau=0.3, budget=BudgetSpec(ratio=0.4)),
-            SelectionParams(dependency_penalty=0.9, budget=BudgetSpec(max_tokens=150)),
+            SelectionParams(lexical_weight=0.9, budget=BudgetSpec(max_tokens=150)),
             SelectionParams(atomic_policies={"code": "keep", "table": "drop"}),
-            SelectionParams(cost_exponent=2.0, lexical_weight=1.0, theme_mode="section"),
+            SelectionParams(relevance_normalization="rank", lexical_weight=1.0, theme_mode="section"),
         ]
         for params in variants:
             condense(DOC, settings=settings, client=client, cache=cache, store=self.store, params=params)
@@ -398,7 +398,7 @@ class SeparationTest(ApiTestCase):
         condense(DOC, settings=settings, client=client, cache=cache, store=self.store, query="cosine")
         self.assertEqual(client.call_count, calls + 1)
         condense(DOC, settings=settings, client=client, cache=cache, store=self.store, query="cosine",
-                 params=SelectionParams(theme_mode="mixed", gamma=0.2))
+                 params=SelectionParams(theme_mode="query", tau=0.2))
         self.assertEqual(client.call_count, calls + 1)
         self.assertEqual(len(cache), 1)
 
@@ -532,9 +532,9 @@ class ResidualGroupTest(ApiTestCase):
 class BuildParamsTest(unittest.TestCase):
     def test_overrides(self) -> None:
         settings = make_settings(selection={"tau": 0.7, "atomic_policies": {"code": "keep"}})
-        params = build_params(settings, gamma=0.2, ratio=0.3, atomic_policies={"table": "drop"})
+        params = build_params(settings, lexical_weight=0.2, ratio=0.3, atomic_policies={"table": "drop"})
         self.assertEqual(params.tau, 0.7)
-        self.assertEqual(params.gamma, 0.2)
+        self.assertEqual(params.lexical_weight, 0.2)
         self.assertEqual(params.budget, BudgetSpec(ratio=0.3))
         self.assertEqual(params.atomic_policies["code"], "keep")
         self.assertEqual(params.atomic_policies["table"], "drop")
@@ -543,18 +543,18 @@ class BuildParamsTest(unittest.TestCase):
         self.assertEqual(build_params().budget, BudgetSpec(min_coverage=0.87))
         unknown = make_settings(embedding={"model": "unknown-model"})
         self.assertEqual(build_params(unknown).budget, BudgetSpec(min_coverage=0.9))
-        self.assertEqual(build_params(unknown).dependency_penalty, 1.0)
+        self.assertEqual(build_params(unknown).lexical_weight, 0.5)
 
     def test_profile_and_file_precedence(self) -> None:
         gemma = make_settings(embedding={"model": "embeddinggemma-2:270m"})
         params = build_params(gemma)
-        self.assertEqual((params.budget, params.dependency_penalty, params.lexical_weight),
-                         (BudgetSpec(min_coverage=0.93), 1.0, 0.5))
+        self.assertEqual((params.budget, params.tau, params.lexical_weight),
+                         (BudgetSpec(min_coverage=0.93), 3.0, 0.5))
         pinned = make_settings(embedding={"model": "embeddinggemma-2:270m"},
                                selection={"lexical_weight": 0.0, "budget": {"ratio": 0.4}})
         params = build_params(pinned)
-        self.assertEqual((params.budget, params.dependency_penalty, params.lexical_weight),
-                         (BudgetSpec(ratio=0.4), 1.0, 0.0))
+        self.assertEqual((params.budget, params.tau, params.lexical_weight),
+                         (BudgetSpec(ratio=0.4), 3.0, 0.0))
         self.assertEqual(build_params(pinned, lexical_weight=0.2).lexical_weight, 0.2)
         logger.set_backend("silent")
         self.addCleanup(logger.set_backend, "console")

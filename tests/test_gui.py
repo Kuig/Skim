@@ -201,7 +201,7 @@ class AppTest(unittest.TestCase):
         self.assertEqual(at.session_state["result"].report.budget_mode, "ratio")
         self.assertNotEqual(first.result_id, at.session_state["result"].result_id)
         at.toggle(key="use_tau").set_value(True).run()
-        at.segmented_control(key="theme_mode").set_value("mixed").run()
+        at.segmented_control(key="theme_mode").set_value("query").run()
         self.assertFalse(at.exception)
         self.assertTrue(any("requires a query" in e.value for e in at.error))
         at.text_input(key="query_input").set_value("cosine similarity")
@@ -232,10 +232,14 @@ class AppTest(unittest.TestCase):
         at.button(key="analyse").click().run()
         main = [at.toggle(key="heatmap_on"), at.segmented_control(key="heatmap_mode"),
                 at.toggle(key="weighted_residual"), at.toggle(key="condensed"), at.button(key="collapse_all")]
-        at.segmented_control(key="theme_mode").set_value("mixed").run()
+        at.segmented_control(key="theme_mode").set_value("section").run()
         widgets = [*at.sidebar.slider, *at.sidebar.toggle, *at.sidebar.segmented_control,
                    *at.sidebar.selectbox, *at.sidebar.text_input, *at.sidebar.checkbox, *at.sidebar.button, *main]
-        self.assertIn("gamma", [w.key for w in widgets])
+        keys = [w.key for w in widgets]
+        self.assertIn("lexical_weight", keys)
+        for removed in ("gamma", "mixed_centroid", "cost_exponent", "dependency_penalty"):
+            self.assertNotIn(removed, keys)
+        self.assertNotIn("mixed", at.segmented_control(key="theme_mode").options)
         missing = [w.label for w in widgets if not w.help]
         self.assertEqual(missing, [])
         self.assertTrue(at.toggle(key="use_tau").value)  # the bge-m3 profile sets tau 3
@@ -319,7 +323,7 @@ class AppTest(unittest.TestCase):
     def test_model_defaults_load_and_save(self) -> None:
         at = self._app()
         self.assertEqual(at.slider(key="budget_min_coverage").value, 0.87)
-        self.assertEqual(at.slider(key="dependency_penalty").value, 1.0)
+        self.assertEqual(at.slider(key="lexical_weight").value, 0.5)
         self.assertEqual((at.slider(key="budget_min_coverage").min, at.slider(key="budget_min_coverage").max,
                           at.slider(key="budget_min_coverage").step), (0.7, 0.99, 0.01))
         at.slider(key="lexical_weight").set_value(1.2).run()

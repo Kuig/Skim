@@ -65,9 +65,7 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
         max_tokens: int | None = None,
         min_coverage: float | None = None,
         theme_mode: str | None = None,
-        gamma: float | None = None,
         tau: float | None = None,
-        dependency_penalty: float | None = None,
         lexical_weight: float | None = None,
         atomic_policies: dict[str, str] | None = None,
         language: str | None = None,
@@ -116,18 +114,15 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             ratio: Ceiling as a fraction of the original estimated tokens, in (0, 1].
             max_tokens: Ceiling in estimated tokens.
             min_coverage: Target weighted coverage in (0, 1].
-            theme_mode: 'document', 'section', 'query' or 'mixed' (default: the
-                model's calibrated default, 'section' for bge-m3 and
-                embeddinggemma without a query; the query when one is given).
-            gamma: Weight of the query in 'mixed' mode, 0 to 1.
+            theme_mode: 'document', 'section' or 'query' (default: the model's
+                calibrated default, 'section' for bge-m3 and embeddinggemma
+                without a query; the query when one is given).
             tau: Topic temperature; smaller values (e.g. 0.3) concentrate on the
                 topic. Absent means the server's default for the call: the
                 calibrated models use 3 without a query and 0.3 with one. A
                 model without a profile has no tau, so its selection is pure
                 coverage and a query does not change which units are kept: set
                 tau together with the query.
-            dependency_penalty: 0 to 1; discourages keeping a sentence that opens
-                with 'However', 'This'... when the sentence before it is cut.
             lexical_weight: Bonus for rare terms, numbers and proper nouns (0 = off).
             atomic_policies: Per block kind ('code', 'table', 'math', 'html',
                 'image', 'front_matter') and for 'references' (bibliography,
@@ -147,9 +142,8 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             condensed text.
         """
         def call() -> str:
-            params = _params(query=query, theme_mode=theme_mode, gamma=gamma, tau=tau, ratio=ratio,
-                             max_tokens=max_tokens, min_coverage=min_coverage, dependency_penalty=dependency_penalty,
-                             lexical_weight=lexical_weight, atomic_policies=atomic_policies)
+            params = _params(query=query, theme_mode=theme_mode, tau=tau, ratio=ratio, max_tokens=max_tokens,
+                             min_coverage=min_coverage, lexical_weight=lexical_weight, atomic_policies=atomic_policies)
             result = condense(text, path=path, query=query, params=params, settings=config, language=language,
                               input_format=input_format, cache=cache, store=store)
             if structured:
@@ -167,9 +161,7 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
         max_tokens: int | None = None,
         min_coverage: float | None = None,
         theme_mode: str | None = None,
-        gamma: float | None = None,
         tau: float | None = None,
-        dependency_penalty: float | None = None,
         lexical_weight: float | None = None,
         atomic_policies: dict[str, str] | None = None,
         language: str | None = None,
@@ -191,11 +183,9 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             ratio: Hypothetical ceiling as a fraction of the original tokens.
             max_tokens: Hypothetical ceiling in estimated tokens.
             min_coverage: Hypothetical target weighted coverage.
-            theme_mode: 'document', 'section', 'query' or 'mixed'.
-            gamma: Weight of the query in 'mixed' mode.
+            theme_mode: 'document', 'section' or 'query'.
             tau: Topic temperature; absent means the server's default for the
                 call, as in skim_condense_text.
-            dependency_penalty: 0 to 1, see skim_condense_text.
             lexical_weight: Bonus for rare terms and numbers.
             atomic_policies: Per block kind, and 'references': 'keep', 'drop'
                 or 'select'.
@@ -206,8 +196,7 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             The analysis as JSON.
         """
         def call() -> str:
-            params = _params(query=query, theme_mode=theme_mode, gamma=gamma, tau=tau,
-                             dependency_penalty=dependency_penalty, lexical_weight=lexical_weight,
+            params = _params(query=query, theme_mode=theme_mode, tau=tau, lexical_weight=lexical_weight,
                              atomic_policies=atomic_policies)
             budget = BudgetSpec(ratio=ratio, max_tokens=max_tokens, min_coverage=min_coverage)
             result = analyze(text, path=path, query=query, params=params, budget=budget if budget.mode else None,

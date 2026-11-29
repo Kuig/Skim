@@ -27,7 +27,6 @@ __all__ = [
     "REFERENCES_POLICY_KEY",
     "POLICY_KEYS",
     "THEME_MODES",
-    "CENTROID_SCOPES",
     "RELEVANCE_NORMALIZATIONS",
     "CUT_LEVELS",
     "SPAN_KINDS",
@@ -62,8 +61,7 @@ REFERENCES_POLICY_KEY = "references"
 POLICY_KEYS: tuple[str, ...] = ATOMIC_KINDS + (REFERENCES_POLICY_KEY,)
 """Keys accepted in :attr:`SelectionParams.atomic_policies`."""
 
-THEME_MODES: tuple[str, ...] = ("document", "section", "query", "mixed")
-CENTROID_SCOPES: tuple[str, ...] = ("document", "section")
+THEME_MODES: tuple[str, ...] = ("document", "section", "query")
 RELEVANCE_NORMALIZATIONS: tuple[str, ...] = ("zscore", "rank")
 CUT_LEVELS: tuple[str, ...] = ("inline", "paragraph", "section", "block")
 SPAN_KINDS: tuple[str, ...] = ("heading", "unit", "glue")
@@ -308,18 +306,12 @@ class SelectionParams:
     """Parameters of the selection phase; changing them needs no new embeddings.
 
     Attributes:
-        theme_mode: Topic vector: ``"document"``, ``"section"``, ``"query"`` or
-            ``"mixed"``. ``None`` means ``"query"`` when a query is given and
-            ``"document"`` otherwise.
-        mixed_centroid: Text theme blended with the query in ``"mixed"``
-            mode: the ``"document"``'s or the unit's ``"section"``'s.
-        gamma: Weight of the query in ``"mixed"`` mode, in [0, 1].
+        theme_mode: Topic vector: ``"document"``, ``"section"`` or ``"query"``.
+            ``None`` means ``"query"`` when a query is given and ``"document"``
+            otherwise.
         tau: Temperature of the topic weights; ``None`` gives uniform weights
             (pure coverage). Smaller values concentrate on the topic.
         budget: Budget mode and value.
-        cost_exponent: Exponent ``r`` of the cost in the gain/cost ratio.
-        dependency_penalty: Penalty ``p`` in [0, 1] applied to a dependent unit
-            whose predecessor is cut; 0 disables it.
         lexical_weight: Weight of the lexical bonus (rare terms, numbers, proper
             nouns); 0 disables it.
         relevance_normalization: ``"zscore"`` or ``"rank"``.
@@ -329,12 +321,8 @@ class SelectionParams:
     """
 
     theme_mode: str | None = None
-    mixed_centroid: str = "document"
-    gamma: float = 0.5
     tau: float | None = None
     budget: BudgetSpec = field(default_factory=_default_budget)
-    cost_exponent: float = 1.0
-    dependency_penalty: float = 1.0
     lexical_weight: float = 0.5
     relevance_normalization: str = "zscore"
     atomic_policies: dict[str, str] = field(default_factory=_default_atomic_policies)
@@ -343,11 +331,11 @@ class SelectionParams:
         """Return the theme mode in force for the given query.
 
         Raises:
-            ParameterError: ``"query"`` or ``"mixed"`` without a query.
+            ParameterError: ``"query"`` without a query.
         """
         has_query = bool(query and query.strip())
         mode = self.theme_mode or ("query" if has_query else "document")
-        if mode in ("query", "mixed") and not has_query:
+        if mode == "query" and not has_query:
             raise ParameterError(f"Theme mode '{mode}' requires a query.")
         return mode
 
@@ -363,16 +351,8 @@ class SelectionParams:
         if self.theme_mode is not None and self.theme_mode not in THEME_MODES:
             raise ParameterError(f"Unknown theme_mode '{self.theme_mode}', expected one of {THEME_MODES}.")
         self.effective_theme_mode(query)
-        if self.mixed_centroid not in CENTROID_SCOPES:
-            raise ParameterError(f"mixed_centroid must be one of {CENTROID_SCOPES}, got '{self.mixed_centroid}'.")
-        if not 0 <= self.gamma <= 1:
-            raise ParameterError(f"gamma must be in [0, 1], got {self.gamma}.")
         if self.tau is not None and self.tau <= 0:
             raise ParameterError(f"tau must be positive or absent, got {self.tau}.")
-        if self.cost_exponent < 0:
-            raise ParameterError(f"cost_exponent must be >= 0, got {self.cost_exponent}.")
-        if not 0 <= self.dependency_penalty <= 1:
-            raise ParameterError(f"dependency_penalty must be in [0, 1], got {self.dependency_penalty}.")
         if self.lexical_weight < 0:
             raise ParameterError(f"lexical_weight must be >= 0, got {self.lexical_weight}.")
         if self.relevance_normalization not in RELEVANCE_NORMALIZATIONS:

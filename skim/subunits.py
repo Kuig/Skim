@@ -1,12 +1,12 @@
 """Coverage pieces of large tables and code blocks.
 
 A table or a code block is kept or cut whole, but as something to be covered
-it is represented by pieces of about ``target_tokens`` each, so that a large
+it is represented by pieces of about :data:`PIECE_TOKENS` each, so that a large
 block weighs in the coverage as much as the text it holds, and a block whose
 rows or lines are already said by the prose around it weighs little.
 
 * **Tables**: body rows (the delimiter row is skipped) are grouped in
-  document order, each group as large as possible within ``target_tokens``;
+  document order, each group as large as possible within :data:`PIECE_TOKENS`;
   a row longer than that is a group of its own. Every piece starts with the
   header row, so each row is read with its column names.
 * **Code**: the lines without the fences are grouped the same way. Blank
@@ -29,9 +29,11 @@ import re
 from skim.markdown_parser import build_embed_text
 from skim.tokens import TokenEstimator
 
-__all__ = ["MAX_PIECE_WEIGHT", "PIECE_KINDS", "coverage_pieces", "piece_scale"]
+__all__ = ["MAX_PIECE_WEIGHT", "PIECE_KINDS", "PIECE_TOKENS", "coverage_pieces", "piece_scale"]
 
 PIECE_KINDS = ("table", "code")
+PIECE_TOKENS = 40
+"""Size of a coverage piece in estimated tokens; a block longer than this gets pieces (0 disables them)."""
 MAX_PIECE_WEIGHT = 2.0
 """Largest total weight of a block's pieces, in units' worth."""
 
@@ -45,19 +47,19 @@ def piece_scale(count: int) -> float:
     return min(1.0, MAX_PIECE_WEIGHT / count) if count > 0 else 1.0
 
 
-def coverage_pieces(kind: str, raw: str, estimator: TokenEstimator, target_tokens: int) -> list[str]:
-    """Split a table or a code block into coverage pieces.
+def coverage_pieces(kind: str, raw: str, estimator: TokenEstimator) -> list[str]:
+    """Split a table or a code block into coverage pieces of about :data:`PIECE_TOKENS`.
 
     Args:
         kind: Unit kind.
         raw: The unit's slice of the original text.
         estimator: Token estimator of the document.
-        target_tokens: Size of a piece; ``0`` disables pieces.
 
     Returns:
         The embedding texts of the pieces, or ``[]`` when the block stays one
         unit of coverage (other kinds, pieces disabled, or a single piece).
     """
+    target_tokens = PIECE_TOKENS
     if target_tokens <= 0 or kind not in PIECE_KINDS:
         return []
     lines = [_QUOTE_PREFIX_RE.sub("", line) for line in raw.splitlines()]
