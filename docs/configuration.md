@@ -69,7 +69,7 @@ The built-in `selection` defaults of the calibrated models are listed below. The
 
 | Key | Default | Description |
 |---|---|---|
-| `token_chars` | `4.0` (`en`), `3.6` (`it`) | Characters per estimated token. |
+| `token_chars` | `4.4` (`en`), `3.9` (`it`); `4.0` for a language added without it | Characters per estimated token. The built-in values were measured on Markdown with the tokenizers of bge-m3, embeddinggemma and an LLM (qwen3.5), and set slightly below the average so the estimate stays a little above the real count: dense code and tables tokenise up to 20% denser. |
 | `abbreviations` | built-in | Words whose final period does not end a sentence, lower case, without the period. Replaces the built-in list. |
 | `connectives` | built-in | Opening words or phrases that make a unit dependent on the previous one. Replaces the built-in list. |
 

@@ -126,7 +126,8 @@ class ExtractiveInvariantTest(ApiTestCase):
                         continue
                     self.assert_extractive(text, result)
                     estimated = result.report.result_tokens
-                    self.assertEqual(estimated, math.ceil(len(result.text) / 4.0))
+                    factor = make_settings().languages[result.report.language].token_chars
+                    self.assertEqual(estimated, math.ceil(len(result.text) / factor - 1e-9))
                     if result.report.budget_tokens is not None:
                         self.assertLessEqual(estimated, result.report.budget_tokens)
                     if budget.min_coverage is not None:

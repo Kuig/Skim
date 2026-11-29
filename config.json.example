@@ -66,12 +66,12 @@
     },
     "languages": {
         "en": {
-            "token_chars": 4.0,
+            "token_chars": 4.4,
             "abbreviations": null,
             "connectives": null
         },
         "it": {
-            "token_chars": 3.6,
+            "token_chars": 3.9,
             "abbreviations": null,
             "connectives": null
         }

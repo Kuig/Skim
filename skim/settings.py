@@ -224,8 +224,8 @@ class LanguageProfile:
 
 def _default_languages() -> dict[str, LanguageProfile]:
     return {
-        "en": LanguageProfile(token_chars=4.0),
-        "it": LanguageProfile(token_chars=3.6),
+        "en": LanguageProfile(token_chars=4.4),
+        "it": LanguageProfile(token_chars=3.9),
     }
 
 
