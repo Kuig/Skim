@@ -4,8 +4,9 @@ Objective: ``F(S) = sum_i w(i) * max_{j in S, same block} sim(i, j)`` over the
 coverage universe (every unit except ``drop`` blocks). ``keep`` blocks are in
 ``S`` from the start; ``drop`` blocks never are. The sum runs over the
 **clients** of each block: every unit, except that a large table or code
-block is represented by its coverage pieces, each with the block's weight
-(see :mod:`skim.analysis`). The candidates ``j`` are always whole units.
+block is represented by its coverage pieces, which share the block's weight
+up to :data:`~skim.subunits.MAX_PIECE_WEIGHT` units' worth (see
+:mod:`skim.analysis`). The candidates ``j`` are always whole units.
 
 At each step the candidate with the highest ratio is taken::
 
@@ -131,7 +132,8 @@ class _Greedy:
         self.n = n
         self.kept = [p == "keep" for p in scores.policy]
         self.candidate = [p == "select" for p in scores.policy]
-        self.block_weights = [[scores.weights[u] for u in b.client_units] for b in analysis.blocks]
+        self.block_weights = [[scores.weights[u] * s for u, s in zip(b.client_units, b.client_scale)]
+                              for b in analysis.blocks]
         self.cover = [[0.0] * len(b.client_units) for b in analysis.blocks]
         self.total_weight = sum(sum(weights) for weights in self.block_weights)
         self.value = 0.0
@@ -427,13 +429,14 @@ def residuals(
 def coverage_fraction(analysis: AnalysisData, scores: Scores, kept: list[bool]) -> float:
     """``F(S)/F(V)`` for a selection, rounded to the decision precision; 1 when the universe has no weight.
 
-    A unit represented by coverage pieces counts once per piece, and its
-    residual is the mean over its pieces, so ``F`` is the sum over clients.
+    A unit represented by coverage pieces counts once per piece, scaled by the
+    pieces' share of its weight, and its residual is the mean over its pieces,
+    so ``F`` is the sum over clients.
     """
-    clients = [0] * len(analysis.document.units)
+    clients = [0.0] * len(analysis.document.units)
     for block in analysis.blocks:
-        for unit in block.client_units:
-            clients[unit] += 1
+        for unit, scale in zip(block.client_units, block.client_scale):
+            clients[unit] += scale
     total = sum(w * c for w, c in zip(scores.weights, clients))
     if total <= 0:
         return 1.0

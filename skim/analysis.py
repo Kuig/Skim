@@ -40,7 +40,7 @@ from skim.markdown_parser import INPUT_FORMATS, parse_document
 from skim.models import ParsedDocument
 from skim.segmentation import add_synthetic_sections
 from skim.settings import SkimSettings, apply_to_client
-from skim.subunits import coverage_pieces
+from skim.subunits import coverage_pieces, piece_scale
 from skim.tokens import TokenEstimator
 from skim.vector_ops import VectorBackend, get_backend
 
@@ -73,6 +73,9 @@ class CoverageBlock:
         client_units: Unit each client row stands for.
         client_pieces: Piece index (into ``AnalysisData.pieces``) of each
             client row, ``None`` for a row that is the unit itself.
+        client_scale: Share of its unit's weight that each client row
+            carries: 1 for a unit, less for the pieces of a block with more
+            than :data:`~skim.subunits.MAX_PIECE_WEIGHT` of them.
     """
 
     id: int
@@ -81,6 +84,7 @@ class CoverageBlock:
     similarity: Any
     client_units: list[int] = field(default_factory=list)
     client_pieces: list[int | None] = field(default_factory=list)
+    client_scale: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -365,10 +369,12 @@ def _blocks(
         ids = by_section[section_id]
         client_units: list[int] = []
         client_pieces: list[int | None] = []
+        client_scale: list[float] = []
         for unit_id in ids:
             own = pieces_of.get(unit_id)
             client_units.extend([unit_id] * len(own) if own else [unit_id])
             client_pieces.extend(own if own else [None])
+            client_scale.extend([piece_scale(len(own))] * len(own) if own else [1.0])
         if any(unit_id in pieces_of for unit_id in ids):
             position = {unit_id: k for k, unit_id in enumerate(ids)}
             clients = [(position[u], p) for u, p in zip(client_units, client_pieces)]
@@ -377,7 +383,7 @@ def _blocks(
         else:
             similarity = backend.similarity_block(vectors, ids)
         block = CoverageBlock(id=len(blocks), section_id=section_id, unit_ids=ids, similarity=similarity,
-                              client_units=client_units, client_pieces=client_pieces)
+                              client_units=client_units, client_pieces=client_pieces, client_scale=client_scale)
         for position, unit_id in enumerate(ids):
             block_of[unit_id] = block.id
             local_index[unit_id] = position

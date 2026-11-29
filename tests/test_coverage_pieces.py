@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import re
 import unittest
+from unittest import mock
 
-from skim import logger
+from skim import logger, subunits
 from skim.layout import Layout, choose_marker_style
 from skim.models import BudgetSpec, SelectionParams
 from skim.scoring import compute_scores
@@ -113,6 +114,7 @@ class SelectionWithPiecesTest(unittest.TestCase):
     def tearDown(self) -> None:
         logger.set_backend("console")
 
+    @mock.patch.object(subunits, "MAX_PIECE_WEIGHT", 100.0)
     def test_large_uncovered_table_enters_only_with_pieces(self) -> None:
         budget = BudgetSpec(ratio=0.5)
         kept_on = []
@@ -128,6 +130,27 @@ class SelectionWithPiecesTest(unittest.TestCase):
                 kept_on.append(with_pieces.kept)
         for other in kept_on[1:]:
             self.assertEqual(other, kept_on[0])
+
+    def test_piece_weight_is_capped(self) -> None:
+        self.assertEqual(subunits.piece_scale(2), 1.0)
+        self.assertEqual(subunits.piece_scale(8), 0.25)
+        self.assertEqual(subunits.piece_scale(0), 1.0)
+        for name in backends():
+            with self.subTest(implementation=name):
+                # ten pieces weigh as two units, so the same table no longer takes the budget
+                analysis, _s, _l, outcome = run(self.TEXT, name, 4, BudgetSpec(ratio=0.5))
+                table = len(analysis.document.units) - 1
+                block = analysis.blocks[analysis.block_of[table]]
+                scales = [s for u, s in zip(block.client_units, block.client_scale) if u == table]
+                self.assertEqual(len(scales), 10)
+                self.assertAlmostEqual(sum(scales), subunits.MAX_PIECE_WEIGHT)
+                self.assertTrue(all(s == 1.0 for u, s in zip(block.client_units, block.client_scale) if u != table))
+                self.assertFalse(outcome.kept[table])
+                # a table of two pieces keeps the full weight of both
+                short, _s, _l, _o = run(document(12, [12, 13]), name, 4, BudgetSpec(ratio=0.5))
+                last = len(short.document.units) - 1
+                block = short.blocks[short.block_of[last]]
+                self.assertEqual([s for u, s in zip(block.client_units, block.client_scale) if u == last], [1.0, 1.0])
 
     def test_table_said_by_the_prose_stays_out(self) -> None:
         # each row repeats a sentence and costs more than it, so the prose is taken first
@@ -152,9 +175,9 @@ class SelectionWithPiecesTest(unittest.TestCase):
                 nothing, none_by = residuals(analysis, [False] * len(kept))
                 self.assertEqual(nothing[table], 1.0)
                 self.assertIsNone(none_by[table])
-                # F counts the table once per piece: 12 sentences + 10 pieces, "t0" and t5 covered,
-                # and the first row of the table is covered by "t0"
-                self.assertAlmostEqual(coverage_fraction(analysis, scores, kept), 3 / 22, places=9)
+                # F counts the table once per piece, each piece at a fifth of its weight (cap 2 over
+                # 10 pieces): 12 sentences + 2, "t0" and t5 covered, and the first row covered by "t0"
+                self.assertAlmostEqual(coverage_fraction(analysis, scores, kept), 2.2 / 14, places=9)
 
     def test_coverage_fraction_matches_the_greedy(self) -> None:
         for name in backends():

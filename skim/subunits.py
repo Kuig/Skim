@@ -15,6 +15,12 @@ rows or lines are already said by the prose around it weighs little.
 Each piece is cleaned by :func:`~skim.markdown_parser.build_embed_text`, like
 the block itself. A block that fits in one piece, and every other kind, gets
 no pieces: it stays one unit of coverage.
+
+**Weight cap.** All the pieces of a block weigh together at most
+:data:`MAX_PIECE_WEIGHT` units' worth: with ``k`` pieces each gets
+``min(1, MAX_PIECE_WEIGHT / k)`` of the block's weight. A short valuable
+table keeps the weight of the text it holds, and a long code block (a CLI
+reference, a listing) no longer outweighs the prose of its section.
 """
 from __future__ import annotations
 
@@ -23,13 +29,20 @@ import re
 from skim.markdown_parser import build_embed_text
 from skim.tokens import TokenEstimator
 
-__all__ = ["PIECE_KINDS", "coverage_pieces"]
+__all__ = ["MAX_PIECE_WEIGHT", "PIECE_KINDS", "coverage_pieces", "piece_scale"]
 
 PIECE_KINDS = ("table", "code")
+MAX_PIECE_WEIGHT = 2.0
+"""Largest total weight of a block's pieces, in units' worth."""
 
 _QUOTE_PREFIX_RE = re.compile(r"^[ \t]*(?:>[ \t]?)+")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _TABLE_DELIM_RE = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
+
+
+def piece_scale(count: int) -> float:
+    """Share of its block's weight that each of ``count`` pieces carries."""
+    return min(1.0, MAX_PIECE_WEIGHT / count) if count > 0 else 1.0
 
 
 def coverage_pieces(kind: str, raw: str, estimator: TokenEstimator, target_tokens: int) -> list[str]:
