@@ -32,23 +32,29 @@ For Ollama every request carries `truncate: false`, `keep_alive`, the model cont
 | `selection` | `{}` | The model's default selection parameters: a partial `selection` section (see below), with `budget` given whole. |
 | `query_selection` | `{}` | The model's defaults for calls with a query, in the same partial form (see [`query_selection`](#query_selection)). |
 
-A model name is matched exactly, then without its `:tag`, then by the longest profile name it starts with (`embeddinggemma-2:270m` uses `embeddinggemma`). Without a match there are no prefixes, and the context is the one the provider reports for the model (Ollama reads it from the model file), capped at `max_reported_context`; when the provider cannot say, 2048 tokens are assumed. The report says which case applied.
+A model name is matched exactly, then without its `:tag`, then by the longest profile name it starts with: `embeddinggemma-2:270m` uses `embeddinggemma-2`, `embeddinggemma:latest` uses `embeddinggemma`, and `bge-m3-custom:q8` uses `bge-m3`. Without a match there are no prefixes, and the context is the one the provider reports for the model (Ollama reads it from the model file), capped at `max_reported_context`; when the provider cannot say, 2048 tokens are assumed. The report says which case applied.
 
 | Profile | Document prefix | Query prefix | Context |
 |---|---|---|---|
 | `bge-m3` | none | none | 8192 |
-| `embeddinggemma` | `title: none \| text: ` | `task: search result \| query: ` | 2048 |
+| `embeddinggemma` (EmbeddingGemma v1) | `title: none \| text: ` | `task: search result \| query: ` | 2048 |
+| `embeddinggemma-2` (every EmbeddingGemma 2 size) | `title: none \| text: ` | `task: search result \| query: ` | 2048 |
 | `nomic-embed-text` | `search_document: ` | `search_query: ` | 8192 |
 | `mxbai-embed-large` | none | `Represent this sentence for searching relevant passages: ` | 512 |
 
-The built-in `selection` defaults of the calibrated models are listed below. The same optimal length, about half of the original, needs a different coverage target on each model, because their similarity ranges differ.
+The calibrated models share the same shape of defaults, listed below.
+- Without a query: the section topic with `tau` 3, `dependency_penalty` 1.0 and `lexical_weight` 0.5.
+- With a query (`query_selection`): the query topic (`"theme_mode": null` undoes `section`) with `tau` 0.3, rank normalisation and a 30% ceiling, because `min_coverage` saturates with a small `tau`.
 
-| Profile | `budget` | `dependency_penalty` | `lexical_weight` |
-|---|---|---|---|
-| `bge-m3` | `{"min_coverage": 0.88}` | `1.0` | `0.5` |
-| `embeddinggemma` | `{"min_coverage": 0.93}` | `1.0` | `0.5` |
+They differ only in the coverage target. The same length, about half of the original, needs a different target on each model, because their similarity ranges differ.
 
-`nomic-embed-text`, `mxbai-embed-large` and models without a profile use the global defaults.
+| Profile | `selection.budget` | `query_selection.budget` |
+|---|---|---|
+| `bge-m3` | `{"min_coverage": 0.87}` | `{"ratio": 0.3}` |
+| `embeddinggemma` | `{"min_coverage": 0.84}` | `{"ratio": 0.3}` |
+| `embeddinggemma-2` | `{"min_coverage": 0.93}` | `{"ratio": 0.3}` |
+
+`nomic-embed-text`, `mxbai-embed-large` and models without a profile use the global defaults: no `tau` (pure coverage), `min_coverage` 0.9, and no query layer. A coverage target is model-specific: do not reuse one across model families.
 
 ## `implementation`
 
@@ -98,8 +104,8 @@ Keep in this section only what you want to pin for every model: a file copied wh
 | `tau` | `null` | Topic temperature; `null` gives uniform weights (pure coverage). |
 | `budget` | `{"min_coverage": 0.9}` | One of `ratio` (0 to 1], `max_tokens`, `min_coverage` (0 to 1]. The calibrated models have their own target. |
 | `cost_exponent` | `1.0` | Exponent `r` of the cost in the gain/cost ratio; 0 ignores length. |
-| `dependency_penalty` | `0.3` | Factor `p` removed from the gain of a dependent unit whose predecessor is cut. A unit is dependent when it opens with a connective of its language, or when it is a later sentence of a list item split into sentences. |
-| `lexical_weight` | `0.0` | Weight of the bonus for rare terms, numbers and capitalised words. The bonus is scaled by the unit's topic weight, so with `tau` it only rewards on-topic units. |
+| `dependency_penalty` | `1.0` | Factor `p` removed from the gain of a dependent unit whose predecessor is cut. A unit is dependent when it opens with a connective of its language, or when it is a later sentence of a list item split into sentences. |
+| `lexical_weight` | `0.5` | Weight of the bonus for rare terms, numbers and capitalised words. The bonus is scaled by the unit's topic weight, so with `tau` it only rewards on-topic units. |
 | `relevance_normalization` | `"zscore"` | `zscore` or `rank`. |
 | `atomic_policies` | see below | `keep`, `drop` or `select` per atomic block kind, and for `references`. |
 
@@ -109,7 +115,7 @@ Default policies: `code`, `table`, `math` and `html` are `select`; `image` is `k
 
 ## `query_selection`
 
-Defaults for calls with a non-empty query: a partial `selection` section with the same keys and rules, `{}` by default, applied over every `selection` layer (see the order above). Use it for what should differ when a query is given, for example `{"tau": 0.3, "relevance_normalization": "rank"}`, or `{"theme_mode": null}` to undo a general `theme_mode: section` so that the query is the topic. With this section and the profiles' `query_selection` empty, a query alone does not change the selection: it only matters with `tau`.
+Defaults for calls with a non-empty query: a partial `selection` section with the same keys and rules, `{}` by default, applied over every `selection` layer (see the order above). Use it for what should differ when a query is given, for example `{"tau": 0.3, "relevance_normalization": "rank"}`, or `{"theme_mode": null}` to undo a general `theme_mode: section` so that the query is the topic. The calibrated profiles fill their own `query_selection` (see above), so with them a query changes the selection out of the box. For a model without a profile, and with this section empty, a query alone does not change the selection: it only matters with `tau`.
 
 ## `state`
 

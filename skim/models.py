@@ -334,8 +334,8 @@ class SelectionParams:
     tau: float | None = None
     budget: BudgetSpec = field(default_factory=_default_budget)
     cost_exponent: float = 1.0
-    dependency_penalty: float = 0.3
-    lexical_weight: float = 0.0
+    dependency_penalty: float = 1.0
+    lexical_weight: float = 0.5
     relevance_normalization: str = "zscore"
     atomic_policies: dict[str, str] = field(default_factory=_default_atomic_policies)
 

@@ -56,8 +56,18 @@ class PrecedenceTest(unittest.TestCase):
         self.assertIsNone(settings.selection_defaults(query=True).theme_mode)
 
     def test_empty_layers_change_nothing(self) -> None:
-        settings = settings_with()
+        # a model without a profile: no query layer anywhere
+        settings = settings_with(embedding={"model": "plain"})
         self.assertEqual(settings.selection_defaults(), settings.selection_defaults(query=True))
+
+    def test_built_in_profiles_have_a_query_layer(self) -> None:
+        for model in ("bge-m3", "embeddinggemma:latest", "embeddinggemma-2:270m"):
+            with self.subTest(model=model):
+                settings = settings_with(embedding={"model": model})
+                plain, query = settings.selection_defaults(), settings.selection_defaults(query=True)
+                self.assertEqual((plain.theme_mode, plain.tau, plain.budget.mode), ("section", 3.0, "min_coverage"))
+                self.assertEqual((query.theme_mode, query.tau, query.relevance_normalization, query.budget.ratio),
+                                 (None, 0.3, "rank", 0.3))
 
     def test_validation(self) -> None:
         for data in (
@@ -90,7 +100,7 @@ class BuildParamsTest(unittest.TestCase):
         logger.set_backend("console")
 
     def test_query_chooses_the_defaults(self) -> None:
-        settings = settings_with(query_selection={"tau": 0.3})
+        settings = settings_with(embedding={"model": "plain"}, query_selection={"tau": 0.3})
         self.assertIsNone(build_params(settings).tau)
         self.assertIsNone(build_params(settings, query="   ").tau)
         self.assertEqual(build_params(settings, query="cats").tau, 0.3)
@@ -104,7 +114,7 @@ class BuildParamsTest(unittest.TestCase):
         self.assertEqual(with_query.report.params.tau, 0.3)
         self.assertEqual(with_query.report.budget_mode, "ratio")
         without = condense(DOC, settings=settings, client=FakeEmbeddingClient(), store=store)
-        self.assertIsNone(without.report.params.tau)
+        self.assertEqual(without.report.params.tau, 3.0)  # the bge-m3 profile without a query
         self.assertEqual(without.report.budget_mode, "min_coverage")
 
 
@@ -124,7 +134,7 @@ class InterfacesTest(InterfaceTestCase):
         self.assertEqual(cli, mcp)
         _code, out, _err = self.cli("condense", str(self.doc), "--config", str(self.config), "--json",
                                     "--ratio", "0.5")
-        self.assertIsNone(json.loads(out)["report"]["params"]["tau"])
+        self.assertEqual(json.loads(out)["report"]["params"]["tau"], 3.0)  # the bge-m3 profile without a query
         _code, out, _err = self.cli("analyze", str(self.doc), "--config", str(self.config), "--query", "cosine")
         self.assertEqual(json.loads(out)["report"]["params"]["tau"], 0.3)
 

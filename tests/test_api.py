@@ -539,11 +539,11 @@ class BuildParamsTest(unittest.TestCase):
         self.assertEqual(params.atomic_policies["code"], "keep")
         self.assertEqual(params.atomic_policies["table"], "drop")
         self.assertEqual(settings.selection.atomic_policies.get("table"), "select")
-        self.assertEqual(build_params(settings).budget, BudgetSpec(min_coverage=0.88))
-        self.assertEqual(build_params().budget, BudgetSpec(min_coverage=0.88))
+        self.assertEqual(build_params(settings).budget, BudgetSpec(min_coverage=0.87))
+        self.assertEqual(build_params().budget, BudgetSpec(min_coverage=0.87))
         unknown = make_settings(embedding={"model": "unknown-model"})
         self.assertEqual(build_params(unknown).budget, BudgetSpec(min_coverage=0.9))
-        self.assertEqual(build_params(unknown).dependency_penalty, 0.3)
+        self.assertEqual(build_params(unknown).dependency_penalty, 1.0)
 
     def test_profile_and_file_precedence(self) -> None:
         gemma = make_settings(embedding={"model": "embeddinggemma-2:270m"})

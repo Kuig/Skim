@@ -238,6 +238,9 @@ class AppTest(unittest.TestCase):
         self.assertIn("gamma", [w.key for w in widgets])
         missing = [w.label for w in widgets if not w.help]
         self.assertEqual(missing, [])
+        self.assertTrue(at.toggle(key="use_tau").value)  # the bge-m3 profile sets tau 3
+        self.assertNotIn(TAU_OFF_NOTE, [c.value for c in at.sidebar.caption])
+        at.toggle(key="use_tau").set_value(False).run()
         self.assertIn(TAU_OFF_NOTE, [c.value for c in at.sidebar.caption])
         at.toggle(key="use_tau").set_value(True).run()
         self.assertFalse(at.exception)
@@ -280,8 +283,7 @@ class AppTest(unittest.TestCase):
         # with a query applied the controls switch to the query defaults, and saving writes query_selection
         at.text_input(key="query_input").set_value("never saved")
         at.button[[b.label for b in at.button].index("Apply query")].click().run()
-        self.assertFalse(at.toggle(key="use_tau").value)
-        at.toggle(key="use_tau").set_value(True).run()
+        self.assertEqual(at.select_slider(key="tau").value, 0.3)  # the profile's query layer
         at.select_slider(key="tau").set_value(0.5).run()
         at.button(key="save_settings").click().run()
         self.assertFalse(at.exception)
@@ -297,32 +299,35 @@ class AppTest(unittest.TestCase):
         self.config.write_text(json.dumps({"implementation": "python", "query_selection": {"tau": 0.3}}),
                                encoding="utf-8")
         at = self._app()
-        self.assertFalse(at.toggle(key="use_tau").value)
+        self.assertEqual((at.toggle(key="use_tau").value, at.select_slider(key="tau").value), (True, 3.0))
+        self.assertEqual(at.segmented_control(key="theme_mode").value, "section")
         at.text_input(key="query_input").set_value("cosine similarity")
         at.button[[b.label for b in at.button].index("Apply query")].click().run()
         self.assertFalse(at.exception)
-        self.assertTrue(at.toggle(key="use_tau").value)
         self.assertEqual(at.select_slider(key="tau").value, 0.3)
+        self.assertEqual(at.segmented_control(key="theme_mode").value, "auto")
+        self.assertEqual(at.segmented_control(key="budget_mode").value, "ratio")
         at.text_input(key="query_input").set_value("")
         at.button[[b.label for b in at.button].index("Apply query")].click().run()
-        self.assertFalse(at.toggle(key="use_tau").value)
+        self.assertEqual(at.select_slider(key="tau").value, 3.0)
         at.checkbox(key="load_model_defaults").uncheck().run()
-        at.toggle(key="use_tau").set_value(True).run()
+        at.select_slider(key="tau").set_value(1.0).run()
         at.text_input(key="query_input").set_value("again")
         at.button[[b.label for b in at.button].index("Apply query")].click().run()
-        self.assertTrue(at.toggle(key="use_tau").value)  # kept: the defaults are not reloaded
+        self.assertEqual(at.select_slider(key="tau").value, 1.0)  # kept: the defaults are not reloaded
 
     def test_model_defaults_load_and_save(self) -> None:
         at = self._app()
-        self.assertEqual(at.slider(key="budget_min_coverage").value, 0.88)
+        self.assertEqual(at.slider(key="budget_min_coverage").value, 0.87)
         self.assertEqual(at.slider(key="dependency_penalty").value, 1.0)
         self.assertEqual((at.slider(key="budget_min_coverage").min, at.slider(key="budget_min_coverage").max,
                           at.slider(key="budget_min_coverage").step), (0.7, 0.99, 0.01))
         at.slider(key="lexical_weight").set_value(1.2).run()
         at.selectbox(key="embedding_model").set_value("nomic-embed-text:latest").run()
         self.assertFalse(at.exception)
-        self.assertEqual(at.slider(key="lexical_weight").value, 0.0)
+        self.assertEqual(at.slider(key="lexical_weight").value, 0.5)  # no profile: the global default
         self.assertEqual(at.slider(key="budget_min_coverage").value, 0.9)
+        self.assertFalse(at.toggle(key="use_tau").value)
         at.checkbox(key="load_model_defaults").uncheck().run()
         at.slider(key="lexical_weight").set_value(0.7).run()
         at.selectbox(key="embedding_model").set_value("bge-m3").run()

@@ -43,7 +43,7 @@ def settings(name: str, chunk: int):
 
 def run(text: str, name: str, chunk: int, budget: BudgetSpec, params: SelectionParams | None = None):
     analysis = analyze_text(text, client=TopicClient(), implementation=name, settings=settings(name, chunk))
-    params = params or SelectionParams(dependency_penalty=0.0)
+    params = params or SelectionParams(dependency_penalty=0.0, lexical_weight=0.0)
     scores = compute_scores(analysis, params, None)
     real = [analysis.real_section_of(i) for i in range(len(analysis.document.units))]
     layout = Layout(analysis.document, analysis.estimator, real, choose_marker_style(text))
@@ -183,7 +183,7 @@ class SelectionWithPiecesTest(unittest.TestCase):
         for name in backends():
             with self.subTest(implementation=name):
                 analysis, scores, layout, _o = run(self.TEXT, name, 4, BudgetSpec(min_coverage=0.9))
-                params = SelectionParams(dependency_penalty=0.0)
+                params = SelectionParams(dependency_penalty=0.0, lexical_weight=0.0)
                 steps, _initial = full_order(analysis, scores, params, layout)
                 kept = [False] * len(analysis.document.units)
                 for step in steps:

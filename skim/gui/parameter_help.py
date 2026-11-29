@@ -84,8 +84,8 @@ HELP: dict[str, str] = {
         "How well the kept text must represent the document: each unit counts by its similarity to "
         "the closest kept unit of its section, times its weight. Higher keeps more; a higher target "
         "never gives a shorter text. Near 1 almost everything is kept. The useful range depends on the "
-        "embedding model: about 0.90-0.95 for embeddinggemma (calibrated 0.93), 0.85-0.92 for bge-m3 "
-        "(calibrated 0.88)."
+        "embedding model: calibrated 0.87 for bge-m3, 0.84 for embeddinggemma (v1) and 0.93 for "
+        "embeddinggemma-2, each giving about half of the original."
     ),
     "budget_ratio": (
         "Ceiling on the result as a fraction of the original's estimated tokens. Each marker costs "

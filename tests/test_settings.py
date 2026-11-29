@@ -63,24 +63,30 @@ class SettingsLoadTest(unittest.TestCase):
 
     def test_selection_defaults_precedence(self) -> None:
         defaults = SkimSettings().selection_defaults()
-        self.assertEqual((defaults.budget.value, defaults.dependency_penalty, defaults.lexical_weight), (0.88, 1.0, 0.5))
+        self.assertEqual((defaults.budget.value, defaults.dependency_penalty, defaults.lexical_weight), (0.87, 1.0, 0.5))
+        self.assertEqual((defaults.theme_mode, defaults.tau), ("section", 3.0))
         gemma = SkimSettings().selection_defaults("embeddinggemma-2:270m")
         self.assertEqual(gemma.budget.value, 0.93)
+        self.assertEqual(SkimSettings().selection_defaults("embeddinggemma:latest").budget.value, 0.84)
         unknown = SkimSettings().selection_defaults("some-model")
-        self.assertEqual((unknown.budget.value, unknown.dependency_penalty, unknown.lexical_weight), (0.9, 0.3, 0.0))
+        self.assertEqual((unknown.budget.value, unknown.dependency_penalty, unknown.lexical_weight), (0.9, 1.0, 0.5))
+        self.assertEqual((unknown.theme_mode, unknown.tau), (None, None))
         settings = SkimSettings.load(_write(self.dir, {"selection": {"lexical_weight": 0.2}}))
         self.assertEqual(settings.explicit_selection, frozenset({"lexical_weight"}))
         params = settings.selection_defaults()
-        self.assertEqual((params.budget.value, params.lexical_weight), (0.88, 0.2))
+        self.assertEqual((params.budget.value, params.lexical_weight), (0.87, 0.2))
         self.assertEqual(settings.selection_defaults(include_file=False).lexical_weight, 0.5)
         custom = SkimSettings.load(_write(self.dir, {"embedding": {"models": {"bge-m3": {"selection": {"tau": 0.4}}}}}))
         params = custom.selection_defaults()
-        self.assertEqual((params.tau, params.budget.value, params.dependency_penalty), (0.4, 0.9, 0.3))
+        self.assertEqual((params.tau, params.budget.value, params.dependency_penalty), (0.4, 0.9, 1.0))
         self.assertEqual(custom.embedding.models["bge-m3"].context_tokens, 8192)
 
     def test_profile_key(self) -> None:
         embedding = SkimSettings().embedding
-        self.assertEqual(embedding.profile_key("embeddinggemma-2:270m"), "embeddinggemma")
+        self.assertEqual(embedding.profile_key("embeddinggemma-2:270m"), "embeddinggemma-2")
+        self.assertEqual(embedding.profile_key("embeddinggemma-2:740m"), "embeddinggemma-2")
+        self.assertEqual(embedding.profile_key("embeddinggemma:latest"), "embeddinggemma")
+        self.assertEqual(embedding.profile_key("bge-m3-custom:q8"), "bge-m3")
         self.assertEqual(embedding.profile_key("bge-m3:latest"), "bge-m3")
         self.assertIsNone(embedding.profile_key("unknown"))
 

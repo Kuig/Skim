@@ -18,26 +18,66 @@
                 "query_prefix": "",
                 "context_tokens": 8192,
                 "selection": {
+                    "theme_mode": "section",
+                    "tau": 3.0,
                     "budget": {
-                        "min_coverage": 0.88
+                        "min_coverage": 0.87
                     },
                     "dependency_penalty": 1.0,
                     "lexical_weight": 0.5
                 },
-                "query_selection": {}
+                "query_selection": {
+                    "theme_mode": null,
+                    "tau": 0.3,
+                    "relevance_normalization": "rank",
+                    "budget": {
+                        "ratio": 0.3
+                    }
+                }
             },
             "embeddinggemma": {
                 "document_prefix": "title: none | text: ",
                 "query_prefix": "task: search result | query: ",
                 "context_tokens": 2048,
                 "selection": {
+                    "theme_mode": "section",
+                    "tau": 3.0,
+                    "budget": {
+                        "min_coverage": 0.84
+                    },
+                    "dependency_penalty": 1.0,
+                    "lexical_weight": 0.5
+                },
+                "query_selection": {
+                    "theme_mode": null,
+                    "tau": 0.3,
+                    "relevance_normalization": "rank",
+                    "budget": {
+                        "ratio": 0.3
+                    }
+                }
+            },
+            "embeddinggemma-2": {
+                "document_prefix": "title: none | text: ",
+                "query_prefix": "task: search result | query: ",
+                "context_tokens": 2048,
+                "selection": {
+                    "theme_mode": "section",
+                    "tau": 3.0,
                     "budget": {
                         "min_coverage": 0.93
                     },
                     "dependency_penalty": 1.0,
                     "lexical_weight": 0.5
                 },
-                "query_selection": {}
+                "query_selection": {
+                    "theme_mode": null,
+                    "tau": 0.3,
+                    "relevance_normalization": "rank",
+                    "budget": {
+                        "ratio": 0.3
+                    }
+                }
             },
             "nomic-embed-text": {
                 "document_prefix": "search_document: ",
@@ -87,8 +127,8 @@
             "min_coverage": 0.9
         },
         "cost_exponent": 1.0,
-        "dependency_penalty": 0.3,
-        "lexical_weight": 0.0,
+        "dependency_penalty": 1.0,
+        "lexical_weight": 0.5,
         "relevance_normalization": "zscore",
         "atomic_policies": {
             "code": "select",

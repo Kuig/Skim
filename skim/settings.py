@@ -75,17 +75,43 @@ class ModelProfile:
     query_selection: dict[str, Any] = field(default_factory=dict)
 
 
+_GEMMA_DOCUMENT_PREFIX = "title: none | text: "
+_GEMMA_QUERY_PREFIX = "task: search result | query: "
+
+
+def _calibrated(min_coverage: float) -> dict[str, Any]:
+    """Selection defaults calibrated without a query: section topic, ``tau`` 3, the model's coverage target."""
+    return {"theme_mode": "section", "tau": 3.0, "budget": {"min_coverage": min_coverage},
+            "dependency_penalty": 1.0, "lexical_weight": 0.5}
+
+
+def _calibrated_query() -> dict[str, Any]:
+    """Selection defaults calibrated with a query: the query topic, ``tau`` 0.3 with rank, a 30% ceiling."""
+    return {"theme_mode": None, "tau": 0.3, "relevance_normalization": "rank", "budget": {"ratio": 0.3}}
+
+
 def _default_model_profiles() -> dict[str, ModelProfile]:
     return {
         "bge-m3": ModelProfile(
             context_tokens=8192,
-            selection={"budget": {"min_coverage": 0.88}, "dependency_penalty": 1.0, "lexical_weight": 0.5},
+            selection=_calibrated(0.87),
+            query_selection=_calibrated_query(),
         ),
+        # EmbeddingGemma v1 (embeddinggemma:latest, :300m)
         "embeddinggemma": ModelProfile(
-            document_prefix="title: none | text: ",
-            query_prefix="task: search result | query: ",
+            document_prefix=_GEMMA_DOCUMENT_PREFIX,
+            query_prefix=_GEMMA_QUERY_PREFIX,
             context_tokens=2048,
-            selection={"budget": {"min_coverage": 0.93}, "dependency_penalty": 1.0, "lexical_weight": 0.5},
+            selection=_calibrated(0.84),
+            query_selection=_calibrated_query(),
+        ),
+        # EmbeddingGemma 2: every size shares the text backbone, so one profile serves them all
+        "embeddinggemma-2": ModelProfile(
+            document_prefix=_GEMMA_DOCUMENT_PREFIX,
+            query_prefix=_GEMMA_QUERY_PREFIX,
+            context_tokens=2048,
+            selection=_calibrated(0.93),
+            query_selection=_calibrated_query(),
         ),
         "nomic-embed-text": ModelProfile(
             document_prefix="search_document: ",
@@ -163,7 +189,8 @@ class EmbeddingSettings:
 
         The exact name wins, then the name without its tag
         (``bge-m3:latest``), then the longest profile key the name starts with
-        (``embeddinggemma-2:270m`` uses ``embeddinggemma``).
+        (``bge-m3-custom:q8`` uses ``bge-m3``). So ``embeddinggemma-2:270m`` finds
+        ``embeddinggemma-2`` and ``embeddinggemma:latest`` finds ``embeddinggemma``.
         """
         name = model or self.model
         if name in self.models:

@@ -4,7 +4,9 @@ This guide shows how to get the condensation you want: which budget to use, how 
 
 ## Pick a budget
 
-Give one budget mode, or none to use the default: the model's calibrated target (`min_coverage` 0.88 for bge-m3, 0.93 for embeddinggemma), else 0.9, unless `config.json` sets one.
+Give one budget mode, or none to use the default, unless `config.json` sets one:
+- without a query, the model's calibrated target (`min_coverage` 0.87 for bge-m3, 0.84 for embeddinggemma v1, 0.93 for embeddinggemma-2), else 0.9;
+- with a query, a ceiling of 30% for the calibrated models.
 
 - **The text must fit a context window.** Use a ceiling: `--max-tokens 2000`, or `--ratio 0.3` for a fraction of the original. The ceiling counts kept text, headings and markers, in estimated tokens.
 - **You want to drop redundancy without losing topics, and length may vary.** Use `--min-coverage 0.85`. Skim keeps the shortest text whose weighted coverage reaches the target, so a repetitive document shrinks a lot and a dense one little. A higher target never gives a shorter text.
@@ -19,7 +21,10 @@ Markers cost about 8 tokens each, so on very short documents a low ratio may be 
 skim condense report.md --query "security risks" --tau 0.3 --ratio 0.4
 ```
 
-- `--query` alone makes the query the topic vector (`theme_mode` `query`), but with uniform weights the selection still covers everything; the query only matters once `tau` is set. Calls with a query also take their own defaults from `query_selection` (in the settings file or the model profile), so `tau` can be set there once for every query.
+- `--query` makes the query the topic vector (`theme_mode` `query`). It changes the selection only with `tau`: with uniform weights the selection still covers everything.
+  - Calls with a query take their own defaults from `query_selection` (in the settings file or the model profile).
+  - The calibrated profiles (bge-m3, embeddinggemma, embeddinggemma-2) set `tau` 0.3 there, with rank normalisation and a 30% ceiling. So on them a query focuses the result out of the box.
+  - For other models, set `tau` there once for every query.
 - `--tau` sets how sharply the weights favour on-topic units: no `tau` is pure coverage, 1 is a gentle preference, 0.3 a strong one, 0.1 nearly topic-only. Selection stays diverse within the relevant part, because a unit similar to one already kept adds little.
 - `--theme-mode section` measures adherence to each unit's own section, which keeps the sentences most typical of each section; `--theme-mode mixed --gamma 0.3` blends the query with the document topic (or, with `--mixed-centroid section`, the section's).
 - The document and section topics are built from the embedding of each section's text, not from the mean of its sentences. They rank thesis and definition sentences higher and boilerplate (navigation, metadata) lower; with `--tau 1` and no query, boilerplate is kept no more often than content. Each section is embedded once per analysis, the first time a topic is needed (about 15% more embedding time).

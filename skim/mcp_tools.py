@@ -104,7 +104,8 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
         is to drop redundancy without losing topics and the length may vary; use a
         ceiling when the result must fit a fixed context. Default: the server's
         configured budget, else the embedding model's calibrated target
-        (min_coverage 0.88 for bge-m3, 0.93 for embeddinggemma), else 0.9. With
+        (min_coverage 0.87 for bge-m3, 0.84 for embeddinggemma, 0.93 for
+        embeddinggemma-2; with a query, ratio 0.3), else 0.9. With
         a query and tau of 0.5 or less, prefer a ceiling: the weighted coverage
         saturates quickly and min_coverage keeps very little.
 
@@ -115,15 +116,16 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             ratio: Ceiling as a fraction of the original estimated tokens, in (0, 1].
             max_tokens: Ceiling in estimated tokens.
             min_coverage: Target weighted coverage in (0, 1].
-            theme_mode: 'document', 'section', 'query' or 'mixed' (default: query
-                when a query is given, else document).
+            theme_mode: 'document', 'section', 'query' or 'mixed' (default: the
+                model's calibrated default, 'section' for bge-m3 and
+                embeddinggemma without a query; the query when one is given).
             gamma: Weight of the query in 'mixed' mode, 0 to 1.
             tau: Topic temperature; smaller values (e.g. 0.3) concentrate on the
-                topic. Absent means the server's default for the call: with a
-                query, the embedding model's query defaults apply when it has
-                any; with no tau at all the selection is pure coverage and the
-                query does not change which units are kept, so set tau together
-                with a query.
+                topic. Absent means the server's default for the call: the
+                calibrated models use 3 without a query and 0.3 with one. A
+                model without a profile has no tau, so its selection is pure
+                coverage and a query does not change which units are kept: set
+                tau together with the query.
             dependency_penalty: 0 to 1; discourages keeping a sentence that opens
                 with 'However', 'This'... when the sentence before it is cut.
             lexical_weight: Bonus for rare terms, numbers and proper nouns (0 = off).
@@ -191,7 +193,8 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             min_coverage: Hypothetical target weighted coverage.
             theme_mode: 'document', 'section', 'query' or 'mixed'.
             gamma: Weight of the query in 'mixed' mode.
-            tau: Topic temperature; absent means pure coverage.
+            tau: Topic temperature; absent means the server's default for the
+                call, as in skim_condense_text.
             dependency_penalty: 0 to 1, see skim_condense_text.
             lexical_weight: Bonus for rare terms and numbers.
             atomic_policies: Per block kind, and 'references': 'keep', 'drop'
