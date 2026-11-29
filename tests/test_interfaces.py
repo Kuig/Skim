@@ -97,7 +97,7 @@ class CliTest(InterfaceTestCase):
         code, out, _err = self.cli(
             "condense", "-", "--config", str(self.config), "--json", "--query", "vectors", "--tau", "0.5",
             "--policy", "code=keep", "--policy", "table=drop", "--set", "embedding.batch_size=4",
-            "--theme-mode", "mixed", "--gamma", "0.3", "--theme-source", "text", "--language", "en", "--input-format", "markdown",
+            "--theme-mode", "mixed", "--gamma", "0.3", "--language", "en", "--input-format", "markdown",
             "--min-coverage", "0.7", stdin=DOC,
         )
         self.assertEqual(code, 0)
@@ -106,7 +106,7 @@ class CliTest(InterfaceTestCase):
         self.assertEqual(params["atomic_policies"]["code"], "keep")
         self.assertEqual(params["atomic_policies"]["table"], "drop")
         self.assertEqual((params["theme_mode"], params["gamma"], params["tau"]), ("mixed", 0.3, 0.5))
-        self.assertEqual(params["theme_source"], "text")
+        self.assertNotIn("theme_source", params)
         self.assertEqual(params["budget"], {"ratio": None, "max_tokens": None, "min_coverage": 0.7})
         self.assertEqual(data["report"]["query"], "vectors")
 

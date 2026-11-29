@@ -129,7 +129,8 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             lexical_weight: Bonus for rare terms, numbers and proper nouns (0 = off).
             atomic_policies: Per block kind ('code', 'table', 'math', 'html',
                 'image', 'front_matter') and for 'references' (bibliography,
-                external links and similar sections, cut by default behind one
+                external links and similar sections, and lists or tables made
+                of links such as site navigation, cut by default behind one
                 expandable marker): 'keep', 'drop' or 'select'.
             language: Language code such as 'en' or 'it' (default: detected).
             input_format: 'markdown' or 'text' (default: from the file extension,

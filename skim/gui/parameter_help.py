@@ -37,11 +37,12 @@ HELP: dict[str, str] = {
     "theme_mode": (
         "What the adherence of each unit is measured against.\n\n"
         "- **auto**: the query when one is applied, else the document.\n"
-        "- **document**: the centroid of the whole document; on-topic means central to the document.\n"
-        "- **section**: the centroid of the unit's own section; favours the sentences most typical "
-        "of each section.\n"
+        "- **document**: the topic of the whole document, embedded from its text; on-topic means "
+        "central to what the document is about.\n"
+        "- **section**: the topic of the unit's own section, embedded from its text; favours the "
+        "sentences closest to what each section is about.\n"
         "- **query**: the applied query.\n"
-        "- **mixed**: a blend of the query and a centroid (see the query weight).\n\n"
+        "- **mixed**: a blend of the query and the document or section topic (see the query weight).\n\n"
         "It changes which units are kept only with topic weighting (τ) on; otherwise it changes "
         "only the adherence heatmap."
     ),
@@ -55,17 +56,8 @@ HELP: dict[str, str] = {
         "defaults: with **Load model defaults** on, adding or removing the query resets the controls "
         "to that set."
     ),
-    "gamma": "Share of the query in the mixed topic: 0 is the centroid alone, 1 the query alone.",
-    "mixed_centroid": "Centroid blended with the query: the whole document's, or the unit's own section's.",
-    "theme_source": (
-        "How the document and section topics are made.\n\n"
-        "**text** (default): the embedding of each section's own text, and their length-weighted mean "
-        "for the document. It follows what the text is about, so thesis and definition sentences rank "
-        "higher and generic ones lower. Every section is embedded once per analysis.\n\n"
-        "**centroid**: the mean of the unit vectors; every sentence counts the same, and nothing more is "
-        "embedded.\n\n"
-        "It changes the selection only with topic weighting (τ) on and a document, section or mixed theme."
-    ),
+    "gamma": "Share of the query in the mixed topic: 0 is the document or section topic alone, 1 the query alone.",
+    "mixed_centroid": "Topic blended with the query: the whole document's, or the unit's own section's.",
     "use_tau": (
         "**Off**: every unit weighs the same and the selection is pure coverage of the document, "
         "whatever the theme or query.\n\n"
@@ -182,7 +174,8 @@ _POLICY_HELP = (
 
 _REFERENCES_HELP = (
     "How reference material is treated: sections titled References, Bibliography, External links, "
-    "See also and the like (in several languages, subsections included) and LaTeX bibliography blocks.\n\n"
+    "See also and the like (in several languages, subsections included), LaTeX bibliography blocks, "
+    "and lists, tables and paragraphs made of links (site navigation, navboxes, tag lines).\n\n"
     "- **drop** (default): always cut, behind one expandable marker, and left out of the coverage.\n"
     "- **select**: its units compete with the others.\n"
     "- **keep**: always kept, and counted in the budget."

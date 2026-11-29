@@ -92,9 +92,8 @@ Keep in this section only what you want to pin for every model: a file copied wh
 
 | Key | Default | Description |
 |---|---|---|
-| `theme_mode` | `null` | `document`, `section`, `query`, `mixed`; `null` means `query` with a query, else `document`. |
-| `mixed_centroid` | `"document"` | Centroid blended with the query in `mixed` mode: `document` or `section`. |
-| `theme_source` | `"text"` | How the document and section topics are made: `text` (embedding of each section's text, the document's being the length-weighted mean of its sections') or `centroid` (mean of the unit vectors). `text` follows what the text is about, so thesis and definition sentences gain adherence and generic sentences and boilerplate lose it. Reference material and front matter are never part of the passages, whatever the policies. The passages are embedded once per analysis, the first time a topic is needed (about 15% more embedding time); `centroid` needs no embedding. The topic changes the selection only with `tau`; without it, only the reported adherence. |
+| `theme_mode` | `null` | `document`, `section`, `query`, `mixed`; `null` means `query` with a query, else `document`. The document and section topics are the embedding of each section's text, the document's being the length-weighted mean of its sections'. They follow what the text is about, so thesis and definition sentences gain adherence and generic sentences and boilerplate lose it. Reference material and front matter are never part of the passages, whatever the policies; a section with nothing else takes its nearest ancestor's topic, else the document's. The passages are embedded once per analysis, the first time a topic is needed (about 15% more embedding time). The topic changes the selection only with `tau`; without it, only the reported adherence. |
+| `mixed_centroid` | `"document"` | Topic blended with the query in `mixed` mode: the `document`'s or the unit's `section`'s. |
 | `gamma` | `0.5` | Weight of the query in `mixed` mode. |
 | `tau` | `null` | Topic temperature; `null` gives uniform weights (pure coverage). |
 | `budget` | `{"min_coverage": 0.9}` | One of `ratio` (0 to 1], `max_tokens`, `min_coverage` (0 to 1]. The calibrated models have their own target. |
@@ -106,7 +105,7 @@ Keep in this section only what you want to pin for every model: a file copied wh
 
 Default policies: `code`, `table`, `math` and `html` are `select`; `image` is `keep`; `front_matter` and `references` are `drop`.
 
-`references` applies to reference material whatever its kind: every unit of a reference section (see `segmentation.reference_headings`), the content of a LaTeX `thebibliography` environment, and paragraphs made only of bibliography commands (`\printbibliography`, `\addbibresource{…}`...). With `drop` it is cut behind one marker that can be expanded, and stays out of the coverage: it has weight 0, does not move the document centroid, does not count towards `min_coverage`, and reports residual 0.
+`references` applies to reference material whatever its kind: every unit of a reference section (see `segmentation.reference_headings`), the content of a LaTeX `thebibliography` environment, and paragraphs made only of bibliography commands (`\printbibliography`, `\addbibresource{…}`...), and link lists: a list, table or paragraph with at least 3 links whose anchors make up at least 70% of its visible letters and digits (site navigation, navboxes, tag lines). With `drop` it is cut behind one marker that can be expanded, and stays out of the coverage: it has weight 0, is not part of the document and section topics, does not count towards `min_coverage`, and reports residual 0.
 
 ## `query_selection`
 

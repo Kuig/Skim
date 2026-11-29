@@ -39,6 +39,13 @@ LaTeX ``thebibliography`` environment or of a paragraph made only of
 bibliography commands (``\\printbibliography``...), are flagged
 ``reference``; the selection gives them the ``references`` policy.
 
+**Link lists** are reference material too: a list, a table or a prose
+paragraph with at least :data:`MIN_LINKS` links whose anchors make up at least
+:data:`LINK_SHARE` of its visible letters and digits (site navigation,
+navboxes, "related posts", tag lines). Lists of plain terms and lists of links
+with a description are not link lists. Quotes, footnotes and HTML blocks are
+not tested.
+
 Units are found on a working copy of the text in which list bullets and quote
 prefixes are blanked out with spaces of the same length, so offsets in the
 working copy and in the original coincide.
@@ -55,7 +62,10 @@ from skim.models import Paragraph, ParsedDocument, Section, Span, Unit
 from skim.sentences import split_sentences
 from skim.tokens import TokenEstimator
 
-__all__ = ["parse_document", "build_embed_text", "normalise_heading", "INPUT_FORMATS", "REFERENCE_HEADINGS"]
+__all__ = [
+    "parse_document", "build_embed_text", "normalise_heading", "is_link_list", "link_profile",
+    "INPUT_FORMATS", "REFERENCE_HEADINGS", "LINK_SHARE", "MIN_LINKS",
+]
 
 INPUT_FORMATS: tuple[str, ...] = ("markdown", "text")
 
@@ -120,6 +130,14 @@ _HTML_TAG_RE = re.compile(r"<[^>\n]+>")
 _EMPHASIS_RE = re.compile(r"(\*{1,3}|~~|(?<!\w)_{1,3}|_{1,3}(?!\w))")
 _BACKTICK_RE = re.compile(r"`+")
 _WS_RE = re.compile(r"\s+")
+_LINK_ANCHOR_RE = re.compile(r"(?<![\\!])\[((?:\\.|[^\]\\])*)\](?:\([^)]*\)|\[[^\]]*\])")
+_BARE_URL_RE = re.compile(r"<(https?://[^>\s]+)>|(https?://[^\s<>()\[\]]+)")
+_LETTER_RE = re.compile(r"[^\W_]")
+
+MIN_LINKS = 3
+"""Fewest links that make a block a link list."""
+LINK_SHARE = 0.7
+"""Smallest share of a link list's visible letters and digits that are link anchors."""
 
 
 @dataclass
@@ -559,6 +577,9 @@ class _DocumentBuilder:
         return self.stack[-1]
 
     def add(self, block: _Block) -> None:
+        if block.kind in ("list", "prose") or (block.kind == "atomic" and block.atomic_kind == "table"):
+            if is_link_list(self.text[block.start:block.end]):
+                self.reference_regions.append((block.start, block.end))
         if block.kind == "heading":
             self._heading(block)
         elif block.kind == "atomic":
@@ -772,6 +793,51 @@ def build_embed_text(kind: str, raw: str) -> str:
         text = raw
     collapsed = _WS_RE.sub(" ", text).strip()
     return collapsed or kind.replace("_", " ")
+
+
+def link_profile(text: str) -> tuple[int, float]:
+    """Count the links of a block and the share of its visible text they make up.
+
+    Links are inline and reference-style links (``[text](url)``,
+    ``[text][ref]``, an empty anchor included), autolinks (``<https://…>``) and
+    bare ``http(s)://`` URLs. Images are not links and their alt text is not
+    visible text; an escaped bracket (``\\[1\\]``) never opens a link. The share
+    counts letters and digits only, so markup and punctuation do not weigh.
+
+    Returns:
+        The number of links and the anchors' share of the visible letters and
+        digits (0 for a block with no visible text).
+    """
+    links = 0
+    anchors = 0
+
+    def anchor(match: re.Match[str]) -> str:
+        nonlocal links, anchors
+        links += 1
+        visible = next((group for group in match.groups() if group), "")
+        anchors += _letter_count(visible)
+        return f" {visible} "
+
+    text = _INLINE_IMAGE_RE.sub(" ", text)
+    text = _LINK_ANCHOR_RE.sub(anchor, text)
+    text = _BARE_URL_RE.sub(anchor, text)
+    text = _HTML_TAG_RE.sub(" ", text)
+    total = _letter_count(text)
+    return links, (anchors / total if total else 0.0)
+
+
+def is_link_list(text: str) -> bool:
+    """Whether a block is mostly links: navigation, link lists, tag lines.
+
+    True with at least :data:`MIN_LINKS` links that make up at least
+    :data:`LINK_SHARE` of the visible text (see :func:`link_profile`).
+    """
+    links, share = link_profile(text)
+    return links >= MIN_LINKS and share >= LINK_SHARE
+
+
+def _letter_count(text: str) -> int:
+    return len(_LETTER_RE.findall(text))
 
 
 def _strip_inline(text: str) -> str:

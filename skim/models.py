@@ -28,7 +28,6 @@ __all__ = [
     "POLICY_KEYS",
     "THEME_MODES",
     "CENTROID_SCOPES",
-    "THEME_SOURCES",
     "RELEVANCE_NORMALIZATIONS",
     "CUT_LEVELS",
     "SPAN_KINDS",
@@ -65,7 +64,6 @@ POLICY_KEYS: tuple[str, ...] = ATOMIC_KINDS + (REFERENCES_POLICY_KEY,)
 
 THEME_MODES: tuple[str, ...] = ("document", "section", "query", "mixed")
 CENTROID_SCOPES: tuple[str, ...] = ("document", "section")
-THEME_SOURCES: tuple[str, ...] = ("centroid", "text")
 RELEVANCE_NORMALIZATIONS: tuple[str, ...] = ("zscore", "rank")
 CUT_LEVELS: tuple[str, ...] = ("inline", "paragraph", "section", "block")
 SPAN_KINDS: tuple[str, ...] = ("heading", "unit", "glue")
@@ -165,8 +163,9 @@ class Unit:
         tokens: Estimated token count of the original slice.
         dependent: True when the unit opens with a connective or an anaphoric
             pronoun and so leans on the unit before it.
-        reference: True for reference material: a unit of a reference section
-            or of a LaTeX bibliography block. It follows the ``references``
+        reference: True for reference material: a unit of a reference
+            section, of a LaTeX bibliography block or of a link list
+            (navigation, navbox, tag line). It follows the ``references``
             policy, whatever its kind.
     """
 
@@ -312,14 +311,9 @@ class SelectionParams:
         theme_mode: Topic vector: ``"document"``, ``"section"``, ``"query"`` or
             ``"mixed"``. ``None`` means ``"query"`` when a query is given and
             ``"document"`` otherwise.
-        mixed_centroid: Centroid blended with the query in ``"mixed"`` mode:
-            ``"document"`` or ``"section"``.
+        mixed_centroid: Text theme blended with the query in ``"mixed"``
+            mode: the ``"document"``'s or the unit's ``"section"``'s.
         gamma: Weight of the query in ``"mixed"`` mode, in [0, 1].
-        theme_source: How the document and section topic vectors are made:
-            ``"text"`` (default), the embedding of each section's text, with
-            the document's as the length-weighted mean of its sections';
-            ``"centroid"``, the mean of the unit vectors. ``"text"`` costs one
-            embedding pass over the text the first time it is used.
         tau: Temperature of the topic weights; ``None`` gives uniform weights
             (pure coverage). Smaller values concentrate on the topic.
         budget: Budget mode and value.
@@ -337,7 +331,6 @@ class SelectionParams:
     theme_mode: str | None = None
     mixed_centroid: str = "document"
     gamma: float = 0.5
-    theme_source: str = "text"
     tau: float | None = None
     budget: BudgetSpec = field(default_factory=_default_budget)
     cost_exponent: float = 1.0
@@ -372,8 +365,6 @@ class SelectionParams:
         self.effective_theme_mode(query)
         if self.mixed_centroid not in CENTROID_SCOPES:
             raise ParameterError(f"mixed_centroid must be one of {CENTROID_SCOPES}, got '{self.mixed_centroid}'.")
-        if self.theme_source not in THEME_SOURCES:
-            raise ParameterError(f"theme_source must be one of {THEME_SOURCES}, got '{self.theme_source}'.")
         if not 0 <= self.gamma <= 1:
             raise ParameterError(f"gamma must be in [0, 1], got {self.gamma}.")
         if self.tau is not None and self.tau <= 0:

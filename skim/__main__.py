@@ -11,7 +11,7 @@ from typing import Any
 from skim import logger
 from skim.logger import log_error, log_save
 
-_SELECTION_FLAGS = ("theme_mode", "mixed_centroid", "gamma", "theme_source", "tau", "ratio", "max_tokens",
+_SELECTION_FLAGS = ("theme_mode", "mixed_centroid", "gamma", "tau", "ratio", "max_tokens",
                     "min_coverage", "cost_exponent", "dependency_penalty", "lexical_weight", "relevance_normalization")
 
 
@@ -166,11 +166,8 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--theme-mode", choices=("document", "section", "query", "mixed"),
                         help="Topic vector (default: query when --query is given, else document).")
     parser.add_argument("--mixed-centroid", choices=("document", "section"),
-                        help="Centroid blended with the query in mixed mode.")
+                        help="Topic blended with the query in mixed mode.")
     parser.add_argument("--gamma", type=float, help="Weight of the query in mixed mode, 0 to 1.")
-    parser.add_argument("--theme-source", choices=("centroid", "text"),
-                        help="Document and section topic: embedding of each section's text (default) "
-                             "or mean of the unit vectors.")
     parser.add_argument("--tau", type=float,
                         help="Topic temperature; smaller values focus on the topic (default: pure coverage).")
     budget = parser.add_mutually_exclusive_group()

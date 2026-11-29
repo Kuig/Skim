@@ -80,7 +80,6 @@
         "theme_mode": null,
         "mixed_centroid": "document",
         "gamma": 0.5,
-        "theme_source": "text",
         "tau": null,
         "budget": {
             "ratio": null,

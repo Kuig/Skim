@@ -273,6 +273,23 @@ class ReferencePolicyTest(ApiTestCase):
                 self.assertIn("30 list items", group.marker)
                 self.assert_extractive(self.TEXT, result)
 
+    def test_link_list_is_collapsed_like_references(self) -> None:
+        menu = "".join(f"- [Page number {i}](/page-{i}/)\n" for i in range(8))
+        text = menu + "\n" + DOC
+        for implementation in backends():
+            with self.subTest(implementation=implementation):
+                result = self.run_condense(text, implementation=implementation,
+                                           params=SelectionParams(budget=BudgetSpec(min_coverage=0.9)))
+                links = [u for u in result.units if u.start < len(menu)]
+                self.assertEqual(len(links), 8)
+                self.assertTrue(all(not u.kept and u.weight == 0 and u.residual == 0 for u in links))
+                groups = {g.id for g in result.groups if set(g.unit_ids) & {u.id for u in links}}
+                self.assertEqual(len(groups), 1)
+                self.assertIn("8 list items", next(g.marker for g in result.groups if g.id in groups))
+                self.assertEqual(render_partial(result.result_id, [g.id for g in result.groups], store=self.store),
+                                 text)
+                self.assert_extractive(text, result)
+
     def test_select_brings_them_back(self) -> None:
         params = SelectionParams(atomic_policies={"references": "select"}, budget=BudgetSpec(min_coverage=1.0))
         result = self.run_condense(self.TEXT, params=params)

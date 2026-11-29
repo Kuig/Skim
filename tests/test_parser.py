@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 
 from skim.language import resolve_language
-from skim.markdown_parser import build_embed_text, normalise_heading, parse_document
+from skim.markdown_parser import build_embed_text, is_link_list, link_profile, normalise_heading, parse_document
 from skim.settings import SkimSettings
 from skim.tokens import TokenEstimator
 from support import assert_tiling, parse, unit_texts
@@ -397,6 +397,50 @@ class ReferenceTest(unittest.TestCase):
         doc = parse_document("## Sources cited\n\nEntry.\n\n## References\n\nOther.\n", resources,
                              TokenEstimator(4.0), reference_headings=["Sources cited"])
         self.assertEqual([doc.unit_text(u.id) for u in doc.units if u.reference], ["Entry."])
+
+    def test_link_lists_are_reference_material(self) -> None:
+        menu = "- [Home](/)\n- [Our kitchen](/kitchen/)\n- [The menu](/menu/)\n- [Contacts](/contacts/)\n"
+        navbox = ("| Machine learning | |\n|---|---|\n"
+                  "| Concepts | [Supervised learning](/a) · [Inference](/b) · [Overfitting](/c) "
+                  "· [Regularization](/d) |\n"
+                  "| Models | [Transformer](/e) · [Diffusion model](/f) · [Autoencoder](/g) · [Perceptron](/h) |\n")
+        tags = "**tags:** #[bread](/t?bread) #[recipe](/t?recipe) #[home](/t?home) #[dough](/t?dough)\n"
+        urls = "- https://example.org/a\n- <https://example.org/b>\n- [Third](https://example.org/c)\n"
+        for block in (menu, navbox, tags, urls):
+            with self.subTest(block=block[:20]):
+                doc = parse(f"# Doc\n\nBody sentence about bread.\n\n{block}\nClosing sentence.\n")
+                assert_tiling(self, doc)
+                start = doc.text.index(block)
+                inside = [u for u in doc.units if start <= u.start < start + len(block)]
+                self.assertTrue(inside)
+                self.assertEqual([u for u in doc.units if u.reference], inside)
+                self.assertEqual([doc.unit_text(u.id) for u in doc.units if not u.reference],
+                                 ["Body sentence about bread.", "Closing sentence."])
+
+    def test_content_with_links_is_not_a_link_list(self) -> None:
+        for block in (
+            "- [docs/configuration.md](docs/configuration.md): every field of the configuration file.\n"
+            "- [docs/api.md](docs/api.md): the library functions and their parameters.\n"
+            "- [CHANGELOG.md](CHANGELOG.md): notable changes per release.\n",
+            "- 6 g yeast\n- Flour\n- Salt\n- Water\n",
+            "Every field is documented in [the configuration guide](docs/configuration.md), see [the API](api.md).\n",
+            "**Read also:** [How to bake a loaf](/a/) and [Sourdough](/b/)\n",
+            "See \\[1\\], \\[2\\] and \\[3\\] for the details of the method.\n",
+            "![one](a.png) ![two](b.png) ![three](c.png)\n",
+        ):
+            with self.subTest(block=block[:20]):
+                self.assertEqual(self.flagged(f"# Doc\n\nBody sentence.\n\n{block}"), [])
+
+    def test_link_profile(self) -> None:
+        self.assertEqual(link_profile("- [Home](/)\n- [Menu](/menu/)"), (2, 1.0))
+        self.assertEqual(link_profile("[](#)"), (1, 0.0))
+        self.assertEqual(link_profile("no links at all"), (0, 0.0))
+        links, share = link_profile("**Read:** [Bread at home](https://x.org/a)")
+        self.assertEqual(links, 1)
+        self.assertAlmostEqual(share, 11 / 15)
+        self.assertEqual(link_profile("[\\[email protected\\]](/contacts/)"), (1, 1.0))
+        self.assertTrue(is_link_list("[a](/a) [b](/b) [c](/c)"))
+        self.assertFalse(is_link_list("[a](/a) [b](/b)"))
 
     def test_normalise_heading(self) -> None:
         self.assertEqual(normalise_heading("7. **REFERENCES**:"), "references")

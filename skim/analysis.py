@@ -5,7 +5,7 @@ returns an :class:`AnalysisData` that the selection phase reuses as is.
 Changing any selection parameter (theme mode, ``tau``, ``gamma``, budget,
 policies, penalties) reuses the same analysis without new embeddings; a new
 query costs exactly one embedding, and a query already seen costs none. The
-text themes (``theme_source: text``, the default) are embedded the first time
+text themes (the document and section topics) are embedded the first time
 they are used, one passage per section, and reused afterwards.
 
 Coverage blocks: a unit can only be represented by units of its own leaf
@@ -146,7 +146,7 @@ class AnalysisData:
         return self._query_vectors[key]
 
     def text_themes(self) -> tuple[dict[int, list[float]], list[float] | None]:
-        """Topic vectors embedded from the text, for ``theme_source: text``.
+        """Topic vectors embedded from the text: the document and section themes.
 
         Each real section with content gets the normalised embedding of its
         own text: its title and its direct content (synthetic sections
