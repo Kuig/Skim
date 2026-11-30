@@ -23,7 +23,15 @@ from skim.gui.file_dialog import pick_document
 from skim.gui.parameter_help import HELP, policy_help
 from skim.gui.view_model import HEAT_COLORS, HEATMAP_MODES, build_segments, output_name, output_text, unit_details
 from skim.models import ATOMIC_POLICIES, LENGTHS, POLICY_KEYS, BudgetSpec, SelectionParams, SkimResult
-from skim.settings import CONFIG_FILENAME, DEVICES, SkimSettings, apply_to_client, resolve_config_path
+from skim.settings import (
+    CONFIG_FILENAME,
+    DEFAULT_LENGTH_TARGETS,
+    DEVICES,
+    QUERY_LENGTH_RATIOS,
+    SkimSettings,
+    apply_to_client,
+    resolve_config_path,
+)
 from skim.store import ResultStore
 
 logger.set_backend("streamlit")
@@ -35,9 +43,14 @@ except ImportError:
     pass
 
 CUSTOM = "custom"
-COVERAGE_RANGE = (0.70, 0.99, 0.01, 0.9)
-"""Coverage target slider: (min, max, step, value when nothing else applies); calibrated targets lie in 0.85-0.95."""
-RATIO_RANGE = (0.05, 1.0, 0.05, 0.5)
+COVERAGE_RANGE = (0.65, 0.99, 0.005)
+"""Coverage target slider (min, max, step). The calibrated targets lie in 0.775-0.955 and use half
+hundredths; on the most compressed model a hundredth moves the length by 4-6 points."""
+RATIO_RANGE = (0.05, 1.0, 0.05)
+"""Ratio slider (min, max, step); the length presets with a query are 0.2, 0.3 and 0.4."""
+TOKENS_STEP = 100
+LEXICAL_RANGE = (0.0, 1.0, 0.05)
+"""Lexical weight slider (min, max, step): the range the calibration explored."""
 VIEW_KEY = "document_view"
 
 
@@ -233,8 +246,9 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
         has_query = bool(st.session_state["applied_query"].strip())
         budget = _length_controls(settings, defaults.budget, model, has_query)
         with st.expander("More parameters"):
-            lexical = st.slider("Lexical weight", 0.0, 2.0, defaults.lexical_weight, 0.1, key="lexical_weight",
-                                help=HELP["lexical_weight"])
+            low, high, step = LEXICAL_RANGE
+            lexical = st.slider("Lexical weight", low, high, _on_grid(defaults.lexical_weight, low, high, step), step,
+                                key="lexical_weight", help=HELP["lexical_weight"])
             policies = {kind: st.selectbox(f"Policy: {kind.replace('_', ' ')}", ATOMIC_POLICIES,
                                            index=ATOMIC_POLICIES.index(defaults.atomic_policies.get(kind, "select")),
                                            key=f"policy_{kind}", help=policy_help(kind))
@@ -269,24 +283,38 @@ def _resolved_caption(budget: BudgetSpec, has_query: bool) -> str:
     return f"Coverage target {budget.min_coverage:g} for this model."
 
 
+def _on_grid(value: float, low: float, high: float, step: float) -> float:
+    """``value`` clamped to [low, high] and rounded to the slider's step."""
+    return round(min(high, max(low, round(value / step) * step)), 3)
+
+
 def _budget_controls(default: BudgetSpec) -> BudgetSpec:
+    """The budget mode and its value.
+
+    The value starts from ``default`` when it has the same mode; otherwise
+    from what the current result reached (its ratio or its tokens), so that
+    switching mode keeps about the same length, else from the medium preset.
+    """
     mode = st.segmented_control("Budget", ["min_coverage", "ratio", "max_tokens"],
                                 default=default.mode, key="budget_mode",
                                 help=HELP["budget_mode"]) or "min_coverage"
+    current = st.session_state.get("result")
+    report = current.report if current is not None else None
     if mode == "max_tokens":
-        value = st.number_input("Max tokens", min_value=1, value=int(default.max_tokens or 1000), step=50,
+        start = default.max_tokens or (report.result_tokens if report else 1000)
+        value = st.number_input("Max tokens", min_value=1, value=int(start), step=TOKENS_STEP,
                                 key="budget_tokens", help=HELP["budget_tokens"])
         return BudgetSpec(max_tokens=int(value))
     if mode == "min_coverage":
-        low, high, step, fallback = COVERAGE_RANGE
-        label = "Coverage target"
+        (low, high, step), label = COVERAGE_RANGE, "Coverage target"
+        fallback = DEFAULT_LENGTH_TARGETS["medium"]
     else:
-        low, high, step, fallback = RATIO_RANGE
-        label = "Ratio"
+        (low, high, step), label = RATIO_RANGE, "Ratio"
+        fallback = report.ratio if report else QUERY_LENGTH_RATIOS["medium"]
     start = float(default.value) if default.mode == mode and default.value else fallback
-    start = min(high, max(low, round(start / step) * step))
-    value = st.slider(label, low, high, round(start, 2), step, key=f"budget_{mode}", help=HELP[f"budget_{mode}"])
-    return BudgetSpec(**{mode: round(float(value), 2)})
+    value = st.slider(label, low, high, _on_grid(start, low, high, step), step, key=f"budget_{mode}",
+                      help=HELP[f"budget_{mode}"])
+    return BudgetSpec(**{mode: round(float(value), 3)})
 
 
 def _result(analysis: AnalysisData, params: SelectionParams, settings: SkimSettings) -> None:

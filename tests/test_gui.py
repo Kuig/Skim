@@ -282,6 +282,31 @@ class AppTest(unittest.TestCase):
         self.assertIn(HELP["coverage_with_query"], captions())
         self.assertFalse(at.exception)
 
+    def test_custom_budget_ranges_and_start(self) -> None:
+        at = self._app()
+        lexical = at.slider(key="lexical_weight")
+        self.assertEqual((lexical.min, lexical.max, lexical.step, lexical.value), (0.0, 1.0, 0.05, 0.5))
+        at.segmented_control(key="length").set_value("short").run()
+        at.segmented_control(key="length").set_value("custom").run()
+        coverage = at.slider(key="budget_min_coverage")
+        self.assertEqual((coverage.min, coverage.max, coverage.step), (0.65, 0.99, 0.005))
+        self.assertEqual(coverage.value, 0.815)  # bge-m3's short preset, not rounded
+        coverage.set_value(0.905).run()
+        self.assertEqual(at.session_state["length"], "custom")
+        at.text_input(key="source_path").set_value(str(self.doc))
+        at.button(key="analyse").click().run()
+        report = at.session_state["result"].report
+        self.assertEqual((report.budget_mode, report.budget_value), ("min_coverage", 0.905))
+        # switching mode starts from what the current result reached
+        at.segmented_control(key="budget_mode").set_value("max_tokens").run()
+        self.assertEqual(at.number_input(key="budget_tokens").value, report.result_tokens)
+        self.assertEqual(at.number_input(key="budget_tokens").step, 100)
+        at.segmented_control(key="budget_mode").set_value("ratio").run()
+        ratio = at.slider(key="budget_ratio")
+        self.assertEqual((ratio.min, ratio.max, ratio.step), (0.05, 1.0, 0.05))
+        self.assertAlmostEqual(ratio.value, round(report.ratio / 0.05) * 0.05, places=9)
+        self.assertFalse(at.exception)
+
     def test_save_output(self) -> None:
         at = self._app()
         at.text_input(key="source_path").set_value(str(self.doc))
@@ -313,7 +338,7 @@ class AppTest(unittest.TestCase):
         at.segmented_control(key="length").set_value("custom").run()
         at.segmented_control(key="budget_mode").set_value("ratio").run()
         at.slider(key="budget_ratio").set_value(0.4).run()
-        at.slider(key="lexical_weight").set_value(1.2).run()
+        at.slider(key="lexical_weight").set_value(0.8).run()
         at.checkbox(key="split_list_items").uncheck().run()
         self._apply_query(at, "never saved")
         at.button(key="save_settings").click().run()
@@ -324,7 +349,7 @@ class AppTest(unittest.TestCase):
         self.assertEqual(saved["implementation"], "python")
         self.assertEqual(saved["embedding"]["device"], "gpu")
         self.assertFalse(saved["segmentation"]["split_list_items"])
-        self.assertEqual(saved["selection"]["lexical_weight"], 1.2)
+        self.assertEqual(saved["selection"]["lexical_weight"], 0.8)
         self.assertEqual(saved["selection"]["budget"], {"length": None, "ratio": 0.4, "max_tokens": None,
                                                          "min_coverage": None})
         self.assertNotIn("never saved", text)

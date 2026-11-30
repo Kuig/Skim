@@ -60,7 +60,8 @@ HELP: dict[str, str] = {
         "repetitive document shrinks a lot, a dense one little.\n"
         "- **ratio**: a ceiling as a fraction of the original's estimated tokens.\n"
         "- **max_tokens**: a ceiling in estimated tokens.\n\n"
-        "Ceilings count kept text, headings and markers."
+        "Ceilings count kept text, headings and markers. Switching mode starts from the length of the "
+        "current result."
     ),
     "budget_min_coverage": (
         "How well the kept text must represent the document: each unit counts by its similarity to "
@@ -81,8 +82,8 @@ HELP: dict[str, str] = {
     # More parameters
     "lexical_weight": (
         "Bonus for units with rare terms, numbers and capitalised names, details that embeddings tend "
-        "to overlook. 0 is off; about 0.5 helps keep figures and names; high values let rare words "
-        "outweigh coverage."
+        "to overlook. 0 is off; the default 0.5 helps keep figures and names; 1 favours them more. "
+        "The bonus is scaled by the topic weight, so off-topic figures gain little."
     ),
     "save_settings": (
         "Writes the selection parameters, the embedding model, the device and list splitting to "
