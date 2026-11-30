@@ -21,13 +21,15 @@ from typing import Any
 
 from skim.errors import ConfigurationError, ParameterError
 from skim.logger import log_save, log_warning
-from skim.models import BudgetSpec, SelectionParams
+from skim.models import LENGTHS, BudgetSpec, SelectionParams
 
 __all__ = [
     "CONFIG_FILENAME",
     "DEVICES",
     "IMPLEMENTATIONS",
     "OVERSIZE_POLICIES",
+    "QUERY_LENGTH_RATIOS",
+    "DEFAULT_LENGTH_TARGETS",
     "ModelProfile",
     "EmbeddingSettings",
     "SegmentationSettings",
@@ -35,7 +37,6 @@ __all__ = [
     "StateSettings",
     "SkimSettings",
     "resolve_config_path",
-    "apply_selection",
     "apply_to_client",
 ]
 
@@ -48,6 +49,13 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 _UNKNOWN_MODEL_CONTEXT = 2048
 
+QUERY_LENGTH_RATIOS: dict[str, float] = {"short": 0.2, "medium": 0.3, "long": 0.4}
+"""Ceiling of each length preset for a call with a query, as a fraction of the original.
+
+The same for every model: with a query the coverage saturates quickly, so the
+presets are lengths rather than coverage targets.
+"""
+
 
 @dataclass
 class ModelProfile:
@@ -58,70 +66,57 @@ class ModelProfile:
         query_prefix: Text prepended to the query before embedding.
         context_tokens: Context window of the model, in tokens. Sent to Ollama
             as ``num_ctx`` and used to keep over-long units out of batches.
-        selection: Default selection parameters calibrated for the model, a
-            partial ``selection`` section (``budget`` given whole). They apply
-            over the built-in defaults, and keys present in the file's own
-            ``selection`` section override them.
-        query_selection: Defaults calibrated for calls with a query, in the
-            same partial form. With a query they apply over every
-            ``selection`` layer, the file's included; the file's own
-            ``query_selection`` overrides them.
+        length_targets: Coverage target (``min_coverage``) of each length
+            preset for a call without a query, calibrated so that ``short``,
+            ``medium`` and ``long`` keep about 40, 55 and 70% of a typical
+            document. ``None`` uses :data:`DEFAULT_LENGTH_TARGETS`.
     """
 
     document_prefix: str = ""
     query_prefix: str = ""
     context_tokens: int = _UNKNOWN_MODEL_CONTEXT
-    selection: dict[str, Any] = field(default_factory=dict)
-    query_selection: dict[str, Any] = field(default_factory=dict)
+    length_targets: dict[str, float] | None = None
 
 
 _GEMMA_DOCUMENT_PREFIX = "title: none | text: "
 _GEMMA_QUERY_PREFIX = "task: search result | query: "
 
 
-def _calibrated(min_coverage: float) -> dict[str, Any]:
-    """Selection defaults calibrated without a query: section topic, ``tau`` 3, the model's coverage target."""
-    return {"theme_mode": "section", "tau": 3.0, "budget": {"min_coverage": min_coverage}, "lexical_weight": 0.5}
-
-
-def _calibrated_query() -> dict[str, Any]:
-    """Selection defaults calibrated with a query: the query topic, ``tau`` 0.3 with rank, a 30% ceiling."""
-    return {"theme_mode": None, "tau": 0.3, "relevance_normalization": "rank", "budget": {"ratio": 0.3}}
+def _targets(short: float, medium: float, long: float) -> dict[str, float]:
+    return {"short": short, "medium": medium, "long": long}
 
 
 def _default_model_profiles() -> dict[str, ModelProfile]:
     return {
         "bge-m3": ModelProfile(
             context_tokens=8192,
-            selection=_calibrated(0.87),
-            query_selection=_calibrated_query(),
+            length_targets=_targets(0.815, 0.87, 0.925),
         ),
         # EmbeddingGemma v1 (embeddinggemma:latest, :300m)
         "embeddinggemma": ModelProfile(
             document_prefix=_GEMMA_DOCUMENT_PREFIX,
             query_prefix=_GEMMA_QUERY_PREFIX,
             context_tokens=2048,
-            selection=_calibrated(0.84),
-            query_selection=_calibrated_query(),
+            length_targets=_targets(0.775, 0.84, 0.91),
         ),
         # EmbeddingGemma 2: every size shares the text backbone, so one profile serves them all
         "embeddinggemma-2": ModelProfile(
             document_prefix=_GEMMA_DOCUMENT_PREFIX,
             query_prefix=_GEMMA_QUERY_PREFIX,
             context_tokens=2048,
-            selection=_calibrated(0.93),
-            query_selection=_calibrated_query(),
-        ),
-        "nomic-embed-text": ModelProfile(
-            document_prefix="search_document: ",
-            query_prefix="search_query: ",
-            context_tokens=8192,
-        ),
-        "mxbai-embed-large": ModelProfile(
-            query_prefix="Represent this sentence for searching relevant passages: ",
-            context_tokens=512,
+            length_targets=_targets(0.89, 0.93, 0.955),
         ),
     }
+
+
+def _mean_length_targets() -> dict[str, float]:
+    """Mean of the built-in profiles' targets, rounded to 0.005."""
+    profiles = [p.length_targets for p in _default_model_profiles().values() if p.length_targets]
+    return {name: round(sum(t[name] for t in profiles) / len(profiles) / 0.005) * 0.005 for name in LENGTHS}
+
+
+DEFAULT_LENGTH_TARGETS: dict[str, float] = {name: round(value, 3) for name, value in _mean_length_targets().items()}
+"""Length targets of a model without calibrated ones: the mean of the built-in profiles."""
 
 
 @dataclass
@@ -272,14 +267,10 @@ class SkimSettings:
             installed), ``"python"`` or ``"numpy"``.
         segmentation: Sectioning and unit splitting.
         languages: Per-language resources, keyed by language code.
-        selection: Selection parameters of the file. Only the keys the file
-            actually sets take part in :meth:`selection_defaults`; the others
-            give way to the model's profile.
-        query_selection: Partial selection parameters of the file for calls
-            with a query; they apply last, over every other default.
+        selection: Default selection parameters, the same for every model
+            and call: a length preset is resolved per model and per call by
+            :meth:`resolve_budget`.
         state: Retention of results for ``expand``.
-        explicit_selection: Keys of ``selection`` present in the loaded file
-            or dict (internal, never written back).
     """
 
     embedding: EmbeddingSettings = field(default_factory=EmbeddingSettings)
@@ -287,47 +278,48 @@ class SkimSettings:
     segmentation: SegmentationSettings = field(default_factory=SegmentationSettings)
     languages: dict[str, LanguageProfile] = field(default_factory=_default_languages)
     selection: SelectionParams = field(default_factory=SelectionParams)
-    query_selection: dict[str, Any] = field(default_factory=dict)
     state: StateSettings = field(default_factory=StateSettings)
-    explicit_selection: frozenset[str] = field(
-        default_factory=frozenset, repr=False, compare=False, metadata={"internal": True}
-    )
 
-    def selection_defaults(
-        self, model: str | None = None, include_file: bool = True, query: bool = False,
-    ) -> SelectionParams:
-        """Default selection parameters for a model.
+    def selection_defaults(self) -> SelectionParams:
+        """A fresh copy of the default selection parameters."""
+        return replace(self.selection, budget=replace(self.selection.budget),
+                       atomic_policies=dict(self.selection.atomic_policies))
 
-        The built-in defaults, then the model profile's ``selection``, then the
-        keys the settings file sets in its own ``selection`` section. For a
-        call with a query, the profile's ``query_selection`` follows, then the
-        file's ``query_selection``: the more specific layer wins over the more
-        general one, and within a layer the file wins over the profile. A
-        model without a profile gets the built-in defaults and the file's keys.
+    def length_targets(self, model: str | None = None) -> dict[str, float]:
+        """Coverage target of each length preset for a model without a query.
 
         Args:
             model: Embedding model name; defaults to ``embedding.model``.
-            include_file: Apply the file's own keys; ``False`` gives the
-                model's defaults alone.
-            query: Whether the call has a query.
 
         Returns:
-            A fresh :class:`SelectionParams`.
+            The profile's targets, or :data:`DEFAULT_LENGTH_TARGETS` for a
+            model without a profile or without targets.
         """
         profile, _found = self.embedding.profile(model)
-        params = apply_selection(SelectionParams(), profile.selection, "the model profile")
-        for name in (self.explicit_selection if include_file else ()):
-            value = getattr(self.selection, name)
-            if name == "budget":
-                value = replace(value)
-            elif name == "atomic_policies":
-                value = dict(value)
-            setattr(params, name, value)
-        if query:
-            params = apply_selection(params, profile.query_selection, "the model profile's query_selection")
-            if include_file:
-                params = apply_selection(params, self.query_selection, "query_selection")
-        return params
+        return dict(profile.length_targets or DEFAULT_LENGTH_TARGETS)
+
+    def resolve_budget(self, budget: BudgetSpec, model: str | None = None, has_query: bool = False) -> BudgetSpec:
+        """Turn a length preset into the budget the selection applies.
+
+        Without a query a preset becomes the model's coverage target (see
+        :meth:`length_targets`); with one it becomes a ceiling from
+        :data:`QUERY_LENGTH_RATIOS`, the same for every model. Any other
+        budget is returned unchanged; an empty one counts as ``medium``.
+
+        Args:
+            budget: The requested budget.
+            model: Embedding model name; defaults to ``embedding.model``.
+            has_query: Whether the call has a query.
+
+        Returns:
+            A budget with ``ratio``, ``max_tokens`` or ``min_coverage`` set.
+        """
+        if budget.mode not in (None, "length"):
+            return replace(budget)
+        length = budget.length or "medium"
+        if has_query:
+            return BudgetSpec(ratio=QUERY_LENGTH_RATIOS[length])
+        return BudgetSpec(min_coverage=self.length_targets(model)[length])
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> SkimSettings:
@@ -356,7 +348,6 @@ class SkimSettings:
         if not isinstance(data, dict):
             raise ConfigurationError(f"{resolved} must contain a JSON object.")
         settings = _build(cls, data, str(resolved))
-        settings.explicit_selection = _selection_keys(data)
         settings.validate()
         return settings
 
@@ -372,23 +363,18 @@ class SkimSettings:
             The validated settings.
         """
         settings = _build(cls, data, source)
-        settings.explicit_selection = _selection_keys(data)
         settings.validate()
         return settings
 
     def to_dict(self) -> dict[str, Any]:
         """Return the settings as nested JSON-compatible dicts."""
-        data = asdict(self)
-        data.pop("explicit_selection", None)
-        return data
+        return asdict(self)
 
     def save(self, path: str | Path) -> None:
         """Validate the settings and write them as a JSON file.
 
-        Every key is written, in the layout of ``config.json.example``, except
-        that the ``selection`` section holds only the keys in
-        :attr:`explicit_selection`, so the model profiles keep applying to the
-        others. Keys of the previous file that Skim does not know are not kept.
+        Every key is written, in the layout of ``config.json.example``. Keys of
+        the previous file that Skim does not know are not kept.
 
         Args:
             path: Path of the file to write.
@@ -399,9 +385,7 @@ class SkimSettings:
         """
         self.validate()
         target = Path(path)
-        data = self.to_dict()
-        data["selection"] = {key: value for key, value in data["selection"].items() if key in self.explicit_selection}
-        content = json.dumps(data, indent=4, ensure_ascii=False) + "\n"
+        content = json.dumps(self.to_dict(), indent=4, ensure_ascii=False) + "\n"
         temporary = target.with_name(target.name + ".tmp")
         temporary.write_text(content, encoding="utf-8")
         temporary.replace(target)
@@ -425,9 +409,8 @@ class SkimSettings:
             raise ConfigurationError(f"embedding.isolate_ratio must be in (0, 1], got {emb.isolate_ratio}.")
         for name, profile in emb.models.items():
             _check_positive(f"embedding.models.{name}.context_tokens", profile.context_tokens)
-            _check_selection(profile.selection, f"embedding.models.{name}.selection")
-            _check_selection(profile.query_selection, f"embedding.models.{name}.query_selection", query=True)
-        _check_selection(self.query_selection, "query_selection", query=True)
+            if profile.length_targets is not None:
+                _check_length_targets(f"embedding.models.{name}.length_targets", profile.length_targets)
         seg = self.segmentation
         _check_positive("segmentation.max_section_tokens", seg.max_section_tokens)
         _check_positive("segmentation.min_section_units", seg.min_section_units)
@@ -457,54 +440,16 @@ class SkimSettings:
             raise ConfigurationError(f"selection: {exc}") from exc
 
 
-def _check_selection(overrides: Any, where: str, query: bool = False) -> None:
-    """Check a partial selection section over the built-in defaults.
-
-    A section for calls with a query is checked as if a query were given, so
-    that the ``query`` theme mode is accepted.
-    """
-    try:
-        apply_selection(SelectionParams(), overrides, where).validate("query" if query else None)
-    except ParameterError as exc:
-        raise ConfigurationError(f"{where}: {exc}") from exc
-
-
-def apply_selection(params: SelectionParams, overrides: dict[str, Any], where: str) -> SelectionParams:
-    """Return a copy of ``params`` with a partial ``selection`` section applied.
-
-    ``budget`` replaces the budget as a whole; ``atomic_policies`` entries are
-    merged over the existing ones; every other key replaces its value.
-
-    Raises:
-        ConfigurationError: ``overrides`` is not an object, names an unknown
-            parameter, or gives a malformed budget.
-    """
-    if not isinstance(overrides, dict):
-        raise ConfigurationError(f"{where} must be a JSON object.")
-    result = replace(params, budget=replace(params.budget), atomic_policies=dict(params.atomic_policies))
-    known = {f.name for f in fields(SelectionParams)}
-    for key, value in overrides.items():
-        if key not in known:
-            raise ConfigurationError(f"Unknown selection parameter '{key}' in {where}.")
-        if key == "budget":
-            if not isinstance(value, dict):
-                raise ConfigurationError(f"{where}.budget must be a JSON object.")
-            result.budget = _build(BudgetSpec, value, f"{where}.budget")
-        elif key == "atomic_policies":
-            if not isinstance(value, dict):
-                raise ConfigurationError(f"{where}.atomic_policies must be a JSON object.")
-            result.atomic_policies.update(value)
-        else:
-            setattr(result, key, value)
-    return result
-
-
-def _selection_keys(data: Any) -> frozenset[str]:
-    section = data.get("selection") if isinstance(data, dict) else None
-    if not isinstance(section, dict):
-        return frozenset()
-    known = {f.name for f in fields(SelectionParams)}
-    return frozenset(key for key in section if key in known)
+def _check_length_targets(where: str, targets: Any) -> None:
+    """Check a profile's length targets: the three presets, in (0, 1], strictly increasing."""
+    if not isinstance(targets, dict) or set(targets) != set(LENGTHS):
+        raise ConfigurationError(f"{where} must give exactly {', '.join(LENGTHS)}, got {targets!r}.")
+    values = [targets[name] for name in LENGTHS]
+    for name, value in zip(LENGTHS, values):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
+            raise ConfigurationError(f"{where}.{name} must be in (0, 1], got {value!r}.")
+    if not values[0] < values[1] < values[2]:
+        raise ConfigurationError(f"{where} must increase from short to long, got {values}.")
 
 
 def resolve_config_path(path: str | Path | None = None) -> Path | None:
@@ -541,12 +486,22 @@ def _check_positive(name: str, value: Any) -> None:
         raise ConfigurationError(f"{name} must be a positive integer, got {value!r}.")
 
 
+_RETIRED_PROFILE_KEYS = frozenset({"selection", "query_selection"})
+
+
 def _build(cls: type, data: Any, where: str) -> Any:
     """Build dataclass ``cls`` from ``data``, recursing into nested dataclasses."""
     if not isinstance(data, dict):
         raise ConfigurationError(f"{where} must be a JSON object, got {type(data).__name__}.")
+    if cls is ModelProfile:
+        retired = sorted(set(data) & _RETIRED_PROFILE_KEYS)
+        if retired:
+            raise ConfigurationError(
+                f"{where}: {', '.join(retired)} is no longer supported; a profile gives its coverage target "
+                "per length preset in length_targets."
+            )
     hints = typing.get_type_hints(cls)
-    known = {f.name: f for f in fields(cls) if not f.metadata.get("internal")}
+    known = {f.name: f for f in fields(cls)}
     unknown = sorted(set(data) - set(known))
     if unknown:
         log_warning(f"Ignoring unknown keys in {where}: {', '.join(unknown)}")

@@ -1,11 +1,18 @@
 """Shared helpers for the test suite."""
 from __future__ import annotations
 
+import contextlib
+from unittest import mock
+
 from skim.language import resolve_language
 from skim.markdown_parser import parse_document
 from skim.models import ParsedDocument
 from skim.settings import SkimSettings
+from skim.scoring import Focus
 from skim.tokens import TokenEstimator
+
+UNIFORM = Focus("document", None, "zscore")
+"""A focus with uniform weights: pure coverage, for tests of the selection mechanics."""
 
 
 def parse(text: str, language: str = "en", input_format: str = "markdown", split_list_items: bool = True) -> ParsedDocument:
@@ -66,21 +73,49 @@ def topic_vector(topic: int, variant: int = 0, dims: int = 8, spread: float = 0.
     return vector
 
 
+def with_focus(focus=None, query: str | None = None):
+    """Context that makes the scores use ``focus`` for a call with or without ``query``.
+
+    ``None`` keeps the built-in focus. Tests of the selection mechanics use
+    :data:`UNIFORM` (every weight 1) so that their expectations do not depend
+    on the topic weights.
+    """
+    from skim import scoring
+
+    if focus is None:
+        return contextlib.nullcontext()
+    name = "QUERY_FOCUS" if query and query.strip() else "TEXT_FOCUS"
+    return mock.patch.object(scoring, name, focus)
+
+
+def scores_for(analysis, params, query: str | None = None, focus=None):
+    """``compute_scores`` under ``focus`` (see :func:`with_focus`)."""
+    from skim.scoring import compute_scores
+
+    with with_focus(focus, query):
+        return compute_scores(analysis, params, query)
+
+
 def run_selection(text: str, params=None, query: str | None = None, explicit: dict | None = None,
-                  implementation: str = "python", settings=None, budget=None, client=None):
-    """Analyse ``text`` and run the selection; returns ``(analysis, scores, layout, outcome)``."""
+                  implementation: str = "python", settings=None, budget=None, client=None, focus=None):
+    """Analyse ``text`` and run the selection; returns ``(analysis, scores, layout, outcome)``.
+
+    A length budget is resolved as :func:`skim.api.condense` does; ``focus``
+    replaces the built-in focus of the call (see :func:`with_focus`).
+    """
     from fake_embedder import FakeEmbeddingClient
     from skim.layout import Layout, choose_marker_style
     from skim.models import SelectionParams
-    from skim.scoring import compute_scores
     from skim.selection import select
 
     params = params or SelectionParams()
+    settings = settings or make_settings(implementation)
     analysis = analyze_text(text, client=client or FakeEmbeddingClient(explicit=explicit),
-                            implementation=implementation, settings=settings or make_settings(implementation))
-    params.validate(query)
-    scores = compute_scores(analysis, params, query)
+                            implementation=implementation, settings=settings)
+    params.validate()
+    scores = scores_for(analysis, params, query, focus)
     real = [analysis.real_section_of(i) for i in range(len(analysis.document.units))]
     layout = Layout(analysis.document, analysis.estimator, real, choose_marker_style(text))
-    outcome = select(analysis, scores, params, layout, budget or params.budget)
+    resolved = settings.resolve_budget(budget or params.budget, analysis.model, bool(query and query.strip()))
+    outcome = select(analysis, scores, params, layout, resolved)
     return analysis, scores, layout, outcome

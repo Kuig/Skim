@@ -8,6 +8,7 @@ from unittest import mock
 
 from skim import logger
 from skim.errors import ConfigurationError
+from skim.models import BudgetSpec
 from skim.settings import (
     EmbeddingSettings,
     ModelProfile,
@@ -41,8 +42,8 @@ class SettingsLoadTest(unittest.TestCase):
         settings.validate()
         self.assertEqual(settings.embedding.model, "bge-m3")
         self.assertEqual(settings.embedding.device, "cpu")
-        self.assertEqual(settings.selection.budget.mode, "min_coverage")
-        self.assertEqual(settings.selection.budget.value, 0.9)
+        self.assertEqual(settings.selection.budget, BudgetSpec(length="medium"))
+        self.assertEqual(set(settings.embedding.models), {"bge-m3", "embeddinggemma", "embeddinggemma-2"})
 
     def test_example_file_matches_defaults(self) -> None:
         example = SkimSettings.load(PROJECT_ROOT / "config.json.example")
@@ -50,7 +51,8 @@ class SettingsLoadTest(unittest.TestCase):
 
     def test_save_round_trip(self) -> None:
         settings = SkimSettings.load(_write(self.dir, {"embedding": {"model": "embeddinggemma-2:270m"},
-                                                       "selection": {"tau": 0.3, "budget": {"ratio": 0.4}}}))
+                                                       "selection": {"lexical_weight": 0.3,
+                                                                     "budget": {"length": "short"}}}))
         path = self.dir / "saved.json"
         settings.save(path)
         self.assertEqual(SkimSettings.load(path), settings)
@@ -58,28 +60,17 @@ class SettingsLoadTest(unittest.TestCase):
         example = json.loads((PROJECT_ROOT / "config.json.example").read_text("utf-8"))
         self.assertEqual(SkimSettings().to_dict(), example)
         saved = json.loads(path.read_text("utf-8"))
-        self.assertEqual(set(saved["selection"]), {"tau", "budget"})
-        self.assertNotIn("explicit_selection", saved)
+        self.assertEqual(saved["selection"]["budget"]["length"], "short")
+        self.assertEqual(saved["selection"]["lexical_weight"], 0.3)
 
-    def test_selection_defaults_precedence(self) -> None:
-        defaults = SkimSettings().selection_defaults()
-        self.assertEqual((defaults.budget.value, defaults.lexical_weight), (0.87, 0.5))
-        self.assertEqual((defaults.theme_mode, defaults.tau), ("section", 3.0))
-        gemma = SkimSettings().selection_defaults("embeddinggemma-2:270m")
-        self.assertEqual(gemma.budget.value, 0.93)
-        self.assertEqual(SkimSettings().selection_defaults("embeddinggemma:latest").budget.value, 0.84)
-        unknown = SkimSettings().selection_defaults("some-model")
-        self.assertEqual((unknown.budget.value, unknown.lexical_weight), (0.9, 0.5))
-        self.assertEqual((unknown.theme_mode, unknown.tau), (None, None))
+    def test_selection_defaults_are_a_copy(self) -> None:
         settings = SkimSettings.load(_write(self.dir, {"selection": {"lexical_weight": 0.2}}))
-        self.assertEqual(settings.explicit_selection, frozenset({"lexical_weight"}))
         params = settings.selection_defaults()
-        self.assertEqual((params.budget.value, params.lexical_weight), (0.87, 0.2))
-        self.assertEqual(settings.selection_defaults(include_file=False).lexical_weight, 0.5)
-        custom = SkimSettings.load(_write(self.dir, {"embedding": {"models": {"bge-m3": {"selection": {"tau": 0.4}}}}}))
-        params = custom.selection_defaults()
-        self.assertEqual((params.tau, params.budget.value, params.theme_mode), (0.4, 0.9, None))
-        self.assertEqual(custom.embedding.models["bge-m3"].context_tokens, 8192)
+        self.assertEqual((params.budget, params.lexical_weight), (BudgetSpec(length="medium"), 0.2))
+        params.atomic_policies["code"] = "drop"
+        params.budget.length = "long"
+        self.assertEqual(settings.selection.atomic_policies["code"], "select")
+        self.assertEqual(settings.selection.budget.length, "medium")
 
     def test_profile_key(self) -> None:
         embedding = SkimSettings().embedding
@@ -114,19 +105,24 @@ class SettingsLoadTest(unittest.TestCase):
         self.assertIn("bogus", messages)
         self.assertIn("nonsense", messages)
 
-    def test_removed_keys_are_dropped_with_warning(self) -> None:
-        # parameters removed after calibration: an old file still loads
-        path = _write(self.dir, {"selection": {"gamma": 0.2, "mixed_centroid": "section", "cost_exponent": 1.5,
-                                               "dependency_penalty": 0.3, "theme_source": "centroid"},
+    def test_unsupported_selection_keys_are_dropped_with_warning(self) -> None:
+        path = _write(self.dir, {"selection": {"tau": 0.3, "theme_mode": "section", "relevance_normalization": "rank",
+                                               "gamma": 0.2},
+                                 "query_selection": {"tau": 0.3},
                                  "segmentation": {"atomic_chunk_tokens": 20}})
         with mock.patch.object(settings_module, "log_warning") as warn:
             settings = SkimSettings.load(path)
         self.assertEqual(settings, SkimSettings())
-        self.assertEqual(settings.explicit_selection, frozenset())
         messages = " ".join(call.args[0] for call in warn.call_args_list)
-        for key in ("gamma", "mixed_centroid", "cost_exponent", "dependency_penalty", "theme_source",
-                    "atomic_chunk_tokens"):
+        for key in ("tau", "theme_mode", "relevance_normalization", "gamma", "query_selection", "atomic_chunk_tokens"):
             self.assertIn(key, messages)
+
+    def test_profile_selection_layers_are_rejected(self) -> None:
+        for key in ("selection", "query_selection"):
+            with self.subTest(key=key):
+                path = _write(self.dir, {"embedding": {"models": {"bge-m3": {key: {"tau": 0.4}}}}})
+                with self.assertRaisesRegex(ConfigurationError, "length_targets"):
+                    SkimSettings.load(path)
 
     def test_model_entries_merge_over_builtin(self) -> None:
         path = _write(self.dir, {"embedding": {"models": {
@@ -168,19 +164,16 @@ class SettingsLoadTest(unittest.TestCase):
             {"segmentation": {"reference_headings": "References"}},
             {"segmentation": {"reference_headings": ["References", ""]}},
             {"selection": {"atomic_policies": {"references": "maybe"}}},
-            {"embedding": {"models": {"bge-m3": {"selection": {"colour": 1}}}}},
-            {"embedding": {"models": {"bge-m3": {"selection": {"lexical_weight": -1}}}}},
-            {"embedding": {"models": {"bge-m3": {"selection": {"budget": 0.5}}}}},
-            {"embedding": {"models": {"bge-m3": {"selection": {"budget": {"ratio": 0.5, "max_tokens": 10}}}}}},
-            {"embedding": {"models": {"bge-m3": {"selection": {"atomic_policies": "keep"}}}}},
-            {"embedding": {"models": {"bge-m3": {"selection": []}}}},
+            {"embedding": {"models": {"bge-m3": {"length_targets": {"short": 0.8, "medium": 0.9}}}}},
+            {"embedding": {"models": {"bge-m3": {"length_targets": {"short": 0.8, "medium": 0.9, "long": 1.2}}}}},
+            {"embedding": {"models": {"bge-m3": {"length_targets": {"short": 0.9, "medium": 0.9, "long": 0.95}}}}},
+            {"embedding": {"models": {"bge-m3": {"length_targets": {"short": "a", "medium": 0.9, "long": 0.95}}}}},
+            {"embedding": {"models": {"bge-m3": {"length_targets": [0.8, 0.9, 0.95]}}}},
             {"languages": {"en": {"token_chars": 0}}},
             {"state": {"max_results": 0}},
             {"selection": {"budget": {"ratio": 0.5, "max_tokens": 100}}},
+            {"selection": {"budget": {"length": "tiny"}}},
             {"selection": {"lexical_weight": -1}},
-            {"embedding": {"models": {"bge-m3": {"selection": {"dependency_penalty": 1.0}}}}},
-            {"query_selection": {"cost_exponent": 1.0}},
-            {"selection": {"theme_mode": "mixed"}},
             {"selection": {"atomic_policies": {"code": "maybe"}}},
             {"embedding": "not an object"},
             {"embedding": {"models": {"x": 3}}},

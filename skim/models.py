@@ -26,8 +26,7 @@ __all__ = [
     "ATOMIC_POLICIES",
     "REFERENCES_POLICY_KEY",
     "POLICY_KEYS",
-    "THEME_MODES",
-    "RELEVANCE_NORMALIZATIONS",
+    "LENGTHS",
     "CUT_LEVELS",
     "SPAN_KINDS",
     "PARAGRAPH_KINDS",
@@ -61,8 +60,9 @@ REFERENCES_POLICY_KEY = "references"
 POLICY_KEYS: tuple[str, ...] = ATOMIC_KINDS + (REFERENCES_POLICY_KEY,)
 """Keys accepted in :attr:`SelectionParams.atomic_policies`."""
 
-THEME_MODES: tuple[str, ...] = ("document", "section", "query")
-RELEVANCE_NORMALIZATIONS: tuple[str, ...] = ("zscore", "rank")
+LENGTHS: tuple[str, ...] = ("short", "medium", "long")
+"""Length presets of :attr:`BudgetSpec.length`."""
+
 CUT_LEVELS: tuple[str, ...] = ("inline", "paragraph", "section", "block")
 SPAN_KINDS: tuple[str, ...] = ("heading", "unit", "glue")
 PARAGRAPH_KINDS: tuple[str, ...] = ("prose", "list", "atomic")
@@ -240,12 +240,18 @@ class BudgetSpec:
     """How much text to keep. At most one field may be set.
 
     Attributes:
+        length: A length preset, ``"short"``, ``"medium"`` or ``"long"``. It
+            is resolved before the selection by
+            :meth:`skim.settings.SkimSettings.resolve_budget`: into the
+            embedding model's coverage target without a query, into a ratio
+            with one.
         ratio: Ceiling as a fraction of the original estimated tokens, in (0, 1].
         max_tokens: Ceiling in estimated tokens.
         min_coverage: Stop as soon as the weighted coverage reaches this
             fraction, in (0, 1].
     """
 
+    length: str | None = None
     ratio: float | None = None
     max_tokens: int | None = None
     min_coverage: float | None = None
@@ -253,16 +259,16 @@ class BudgetSpec:
     @property
     def mode(self) -> str | None:
         """Name of the field that is set, or ``None`` when none is."""
-        for name in ("ratio", "max_tokens", "min_coverage"):
+        for name in _BUDGET_MODES:
             if getattr(self, name) is not None:
                 return name
         return None
 
     @property
     def value(self) -> float | None:
-        """Value of the field that is set, or ``None`` when none is."""
+        """Numeric value of the field that is set; ``None`` when none is or for a length preset."""
         mode = self.mode
-        return None if mode is None else getattr(self, mode)
+        return None if mode in (None, "length") else getattr(self, mode)
 
     def validate(self) -> None:
         """Check that at most one mode is set and that its value is in range.
@@ -270,11 +276,13 @@ class BudgetSpec:
         Raises:
             ParameterError: Several modes are set, or the value is out of range.
         """
-        set_modes = [n for n in ("ratio", "max_tokens", "min_coverage") if getattr(self, n) is not None]
+        set_modes = [n for n in _BUDGET_MODES if getattr(self, n) is not None]
         if len(set_modes) > 1:
             raise ParameterError(
                 f"Budget modes are mutually exclusive, got {', '.join(set_modes)}."
             )
+        if self.length is not None and self.length not in LENGTHS:
+            raise ParameterError(f"Unknown length '{self.length}', expected one of {LENGTHS}.")
         if self.ratio is not None and not 0 < self.ratio <= 1:
             raise ParameterError(f"ratio must be in (0, 1], got {self.ratio}.")
         if self.min_coverage is not None and not 0 < self.min_coverage <= 1:
@@ -285,8 +293,11 @@ class BudgetSpec:
             raise ParameterError(f"max_tokens must be a positive integer, got {self.max_tokens!r}.")
 
 
+_BUDGET_MODES: tuple[str, ...] = ("length", "ratio", "max_tokens", "min_coverage")
+
+
 def _default_budget() -> BudgetSpec:
-    return BudgetSpec(min_coverage=0.9)
+    return BudgetSpec(length="medium")
 
 
 def _default_atomic_policies() -> dict[str, str]:
@@ -305,61 +316,30 @@ def _default_atomic_policies() -> dict[str, str]:
 class SelectionParams:
     """Parameters of the selection phase; changing them needs no new embeddings.
 
+    The topic the selection follows is not a parameter: the presence of a
+    query chooses it (see :mod:`skim.scoring`).
+
     Attributes:
-        theme_mode: Topic vector: ``"document"``, ``"section"`` or ``"query"``.
-            ``None`` means ``"query"`` when a query is given and ``"document"``
-            otherwise.
-        tau: Temperature of the topic weights; ``None`` gives uniform weights
-            (pure coverage). Smaller values concentrate on the topic.
         budget: Budget mode and value.
         lexical_weight: Weight of the lexical bonus (rare terms, numbers, proper
             nouns); 0 disables it.
-        relevance_normalization: ``"zscore"`` or ``"rank"``.
         atomic_policies: Policy per atomic kind, plus ``references`` for
             reference material (see :data:`ATOMIC_POLICIES` and
             :data:`POLICY_KEYS`).
     """
 
-    theme_mode: str | None = None
-    tau: float | None = None
     budget: BudgetSpec = field(default_factory=_default_budget)
     lexical_weight: float = 0.5
-    relevance_normalization: str = "zscore"
     atomic_policies: dict[str, str] = field(default_factory=_default_atomic_policies)
 
-    def effective_theme_mode(self, query: str | None) -> str:
-        """Return the theme mode in force for the given query.
-
-        Raises:
-            ParameterError: ``"query"`` without a query.
-        """
-        has_query = bool(query and query.strip())
-        mode = self.theme_mode or ("query" if has_query else "document")
-        if mode == "query" and not has_query:
-            raise ParameterError(f"Theme mode '{mode}' requires a query.")
-        return mode
-
-    def validate(self, query: str | None = None) -> None:
+    def validate(self) -> None:
         """Check every parameter.
-
-        Args:
-            query: The query that will accompany these parameters, if any.
 
         Raises:
             ParameterError: A value is out of range or inconsistent.
         """
-        if self.theme_mode is not None and self.theme_mode not in THEME_MODES:
-            raise ParameterError(f"Unknown theme_mode '{self.theme_mode}', expected one of {THEME_MODES}.")
-        self.effective_theme_mode(query)
-        if self.tau is not None and self.tau <= 0:
-            raise ParameterError(f"tau must be positive or absent, got {self.tau}.")
         if self.lexical_weight < 0:
             raise ParameterError(f"lexical_weight must be >= 0, got {self.lexical_weight}.")
-        if self.relevance_normalization not in RELEVANCE_NORMALIZATIONS:
-            raise ParameterError(
-                f"relevance_normalization must be one of {RELEVANCE_NORMALIZATIONS}, "
-                f"got '{self.relevance_normalization}'."
-            )
         for kind, policy in self.atomic_policies.items():
             if kind not in POLICY_KEYS:
                 raise ParameterError(f"Unknown policy key '{kind}', expected one of {POLICY_KEYS}.")
@@ -479,10 +459,13 @@ class Report:
         budget_mode: ``"ratio"``, ``"max_tokens"`` or ``"min_coverage"``.
         budget_value: Value of the budget mode.
         budget_tokens: Token ceiling, for ``ratio`` and ``max_tokens``.
+        budget_length: Length preset the budget came from, or ``None``.
         unchanged: True when the original already fits and is returned as is.
         query: The query, if any.
-        theme_mode: Theme mode in force.
-        params: Effective selection parameters, defaults included.
+        theme_mode: Topic followed: ``"section"`` without a query,
+            ``"query"`` with one.
+        params: Effective selection parameters, defaults included, with the
+            budget resolved.
         provider: Embedding provider.
         model: Embedding model.
         device: ``"cpu"`` or ``"gpu"``.
@@ -501,6 +484,7 @@ class Report:
     budget_mode: str
     budget_value: float
     budget_tokens: int | None
+    budget_length: str | None
     unchanged: bool
     query: str | None
     theme_mode: str

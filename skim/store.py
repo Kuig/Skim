@@ -154,8 +154,12 @@ class ResultStore:
         stored = self.get(result_id, path)
         return {gid: group_text(stored.text, stored.group(gid)) for gid in group_ids}
 
-    def render_partial(self, result_id: str, expanded: Iterable[int], path: str | Path | None = None) -> str:
+    def render_partial(
+        self, result_id: str, expanded: Iterable[int], path: str | Path | None = None, plain: bool = False,
+    ) -> str:
         """The result's text with the given groups expanded and the others as markers.
+
+        ``plain=True`` shows a plain ``[...]`` instead of each numbered marker.
 
         Raises:
             UnknownResultError: Unknown result or group.
@@ -164,4 +168,4 @@ class ResultStore:
         wanted = list(expanded)
         for gid in wanted:
             stored.group(gid)
-        return render(stored.text, stored.groups, set(wanted))
+        return render(stored.text, stored.groups, set(wanted), plain)

@@ -10,9 +10,9 @@ from typing import Any
 
 from skim import logger
 from skim.logger import log_error, log_save
+from skim.models import LENGTHS
 
-_SELECTION_FLAGS = ("theme_mode", "tau", "ratio", "max_tokens", "min_coverage", "lexical_weight",
-                    "relevance_normalization")
+_SELECTION_FLAGS = ("length", "ratio", "max_tokens", "min_coverage", "lexical_weight")
 
 
 def _parse_assignment(raw: str, flag: str) -> tuple[str, str]:
@@ -42,8 +42,6 @@ def load_settings(args: argparse.Namespace) -> Any:
 
     settings = SkimSettings.load(args.config)
     data = settings.to_dict()
-    # Only the selection keys the file sets stay explicit, so the model profile still applies to the others.
-    data["selection"] = {key: value for key, value in data["selection"].items() if key in settings.explicit_selection}
     overrides = list(getattr(args, "set", None) or [])
     for flag, key in (("model", "embedding.model"), ("device", "embedding.device"),
                       ("implementation", "implementation")):
@@ -68,7 +66,7 @@ def selection_params(args: argparse.Namespace, settings: Any) -> Any:
 
     policies = dict(_parse_assignment(raw, "--policy") for raw in (args.policy or []))
     values = {name: getattr(args, name) for name in _SELECTION_FLAGS}
-    return build_params(settings, query=args.query, atomic_policies=policies or None, **values)
+    return build_params(settings, atomic_policies=policies or None, **values)
 
 
 def _read_input(source: str) -> tuple[str | None, str | None]:
@@ -98,7 +96,7 @@ def _route_logs(args: argparse.Namespace) -> None:
 
 def cmd_condense(args: argparse.Namespace) -> None:
     """Handle ``condense``: print or write the condensed text (or the JSON result)."""
-    from skim.api import condense
+    from skim.api import condense, render_partial
 
     _route_logs(args)
     settings = load_settings(args)
@@ -108,7 +106,13 @@ def cmd_condense(args: argparse.Namespace) -> None:
     if args.structured_output:
         Path(args.structured_output).write_text(result.to_json(), encoding="utf-8")
         log_save(f"Structured result written to {args.structured_output}")
-    _write(result.to_json() if args.json else result.text, args.output)
+    if args.json:
+        output = result.to_json()
+    elif args.plain_markers:
+        output = render_partial(result.result_id, (), plain=True)
+    else:
+        output = result.text
+    _write(output, args.output)
 
 
 def cmd_analyze(args: argparse.Namespace) -> None:
@@ -120,7 +124,8 @@ def cmd_analyze(args: argparse.Namespace) -> None:
     settings = load_settings(args)
     text, path = _read_input(args.input)
     params = selection_params(args, settings)
-    budget = BudgetSpec(ratio=args.ratio, max_tokens=args.max_tokens, min_coverage=args.min_coverage)
+    budget = BudgetSpec(length=args.length, ratio=args.ratio, max_tokens=args.max_tokens,
+                        min_coverage=args.min_coverage)
     result = analyze(text, path=path, query=args.query, params=params,
                      budget=budget if budget.mode else None, settings=settings,
                      language=args.language, input_format=args.input_format)
@@ -162,23 +167,22 @@ def cmd_gui(args: argparse.Namespace) -> None:
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("input", help="Markdown or text file to read ('-' reads standard input; .txt is plain text).")
-    parser.add_argument("--query", help="Text that orients the selection towards a topic.")
-    parser.add_argument("--theme-mode", choices=("document", "section", "query"),
-                        help="Topic vector (default: the model's calibrated default; else query with --query, else document).")
-    parser.add_argument("--tau", type=float,
-                        help="Topic temperature; smaller values focus on the topic (default: the model's calibrated value; "
-                             "without a profile, pure coverage).")
-    budget = parser.add_mutually_exclusive_group()
-    budget.add_argument("--ratio", type=float, help="Token ceiling as a fraction of the original, in (0, 1].")
-    budget.add_argument("--max-tokens", type=int, help="Token ceiling in estimated tokens.")
-    budget.add_argument("--min-coverage", type=float, help="Stop when weighted coverage reaches this fraction.")
-    parser.add_argument("--lexical-weight", type=float, help="Weight of the bonus for rare terms and numbers.")
-    parser.add_argument("--relevance-normalization", choices=("zscore", "rank"), help="Normalisation of adherence.")
+    parser.add_argument("--query", help="Text describing what matters; the selection concentrates on it.")
+    parser.add_argument("--length", choices=LENGTHS,
+                        help="How much to keep: about 40/55/70%% of the text without a query, 20/30/40%% with one "
+                             "(default: medium).")
+    parser.add_argument("--max-tokens", type=int, help="Hard ceiling in estimated tokens, markers included.")
     parser.add_argument("--policy", action="append", metavar="KIND=POLICY",
                         help="Block policy, e.g. code=keep, table=drop or references=select (repeatable).")
     parser.add_argument("--language", help="Language code (default: detected).")
     parser.add_argument("--input-format", choices=("markdown", "text"), help="Input format (default: from extension).")
     parser.add_argument("--output", help="Write the result to this file instead of standard output.")
+    advanced = parser.add_argument_group("advanced", "Give at most one budget: --length, --max-tokens, --ratio or "
+                                                     "--min-coverage.")
+    advanced.add_argument("--ratio", type=float, help="Token ceiling as a fraction of the original, in (0, 1].")
+    advanced.add_argument("--min-coverage", type=float,
+                          help="Keep the shortest text whose weighted coverage reaches this fraction.")
+    advanced.add_argument("--lexical-weight", type=float, help="Weight of the bonus for rare terms and numbers.")
     _add_settings(parser)
 
 
@@ -203,6 +207,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(p_condense)
     p_condense.add_argument("--json", action="store_true", help="Print the structured result as JSON instead of the text.")
     p_condense.add_argument("--structured-output", help="Also write the structured result as JSON to this file.")
+    p_condense.add_argument("--plain-markers", action="store_true",
+                            help="Show each cut as a plain [...], without group id and size (the JSON keeps them).")
     p_condense.set_defaults(func=cmd_condense)
 
     p_analyze = subparsers.add_parser("analyze", help="Score every unit (JSON), with an optional hypothetical selection.")

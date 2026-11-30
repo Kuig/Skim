@@ -20,7 +20,7 @@ no pieces: it stays one unit of coverage.
 :data:`MAX_PIECE_WEIGHT` units' worth: with ``k`` pieces each gets
 ``min(1, MAX_PIECE_WEIGHT / k)`` of the block's weight. A short valuable
 table keeps the weight of the text it holds, and a long code block (a CLI
-reference, a listing) no longer outweighs the prose of its section.
+reference, a listing) does not outweigh the prose of its section.
 """
 from __future__ import annotations
 

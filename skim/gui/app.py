@@ -20,10 +20,10 @@ from skim.api import condense, load_source
 from skim.errors import BudgetTooSmallError, SkimError
 from skim.gui.document_view import document_view
 from skim.gui.file_dialog import pick_document
-from skim.gui.parameter_help import HELP, TAU_OFF_NOTE, policy_help
-from skim.gui.view_model import HEAT_COLORS, HEATMAP_MODES, build_segments, unit_details
-from skim.models import ATOMIC_POLICIES, POLICY_KEYS, BudgetSpec, SelectionParams, SkimResult
-from skim.settings import CONFIG_FILENAME, DEVICES, ModelProfile, SkimSettings, apply_to_client, resolve_config_path
+from skim.gui.parameter_help import HELP, policy_help
+from skim.gui.view_model import HEAT_COLORS, HEATMAP_MODES, build_segments, output_name, output_text, unit_details
+from skim.models import ATOMIC_POLICIES, LENGTHS, POLICY_KEYS, BudgetSpec, SelectionParams, SkimResult
+from skim.settings import CONFIG_FILENAME, DEVICES, SkimSettings, apply_to_client, resolve_config_path
 from skim.store import ResultStore
 
 logger.set_backend("streamlit")
@@ -34,7 +34,7 @@ try:
 except ImportError:
     pass
 
-TAU_CHOICES = [0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0]
+CUSTOM = "custom"
 COVERAGE_RANGE = (0.70, 0.99, 0.01, 0.9)
 """Coverage target slider: (min, max, step, value when nothing else applies); calibrated targets lie in 0.85-0.95."""
 RATIO_RANGE = (0.05, 1.0, 0.05, 0.5)
@@ -112,11 +112,9 @@ def _model_picker(settings: SkimSettings) -> tuple[str, int | None]:
     row = st.columns([4, 1], vertical_alignment="bottom")
     if models:
         options = list(models) if current in models else [current, *models]
-        row[0].selectbox("Embedding model", options, key="embedding_model", help=HELP["embedding_model"],
-                         on_change=_on_model_change, args=(settings,))
+        row[0].selectbox("Embedding model", options, key="embedding_model", help=HELP["embedding_model"])
     else:
-        row[0].text_input("Embedding model", key="embedding_model", help=HELP["embedding_model"],
-                          on_change=_on_model_change, args=(settings,))
+        row[0].text_input("Embedding model", key="embedding_model", help=HELP["embedding_model"])
     row[1].button("Refresh", icon=":material/refresh:", key="refresh_models", help=HELP["refresh_models"],
                   on_click=_available_models.clear)
     if not models:
@@ -128,43 +126,13 @@ def _model_picker(settings: SkimSettings) -> tuple[str, int | None]:
     return model, models.get(model) or models.get(f"{model}:latest")
 
 
-def _selection_widget_keys() -> list[str]:
-    """Session keys of every selection control, reset when model defaults are loaded."""
-    return ["theme_mode", "use_tau", "tau", "budget_mode", "budget_min_coverage", "budget_ratio", "budget_tokens",
-            "lexical_weight", "normalization", *(f"policy_{kind}" for kind in POLICY_KEYS)]
-
-
-def _on_model_change(settings: SkimSettings) -> None:
-    """With "Load model defaults" ticked, reset the selection controls to the new model's defaults."""
-    if not st.session_state.get("load_model_defaults", True):
-        return
-    model = (st.session_state.get("embedding_model") or "").strip() or settings.embedding.model
-    st.session_state["selection_defaults"] = settings.selection_defaults(model, include_file=False)
-    st.session_state["query_selection_defaults"] = settings.selection_defaults(model, include_file=False, query=True)
-    for key in _selection_widget_keys():
-        st.session_state.pop(key, None)
-
-
 def _apply_query() -> None:
-    """Apply the typed query; with "Load model defaults" ticked, adding or removing it resets the controls.
-
-    Calls with and without a query have their own defaults, so the controls
-    switch to the other set when the query appears or disappears.
-    """
-    before = bool(st.session_state.get("applied_query", "").strip())
-    query = st.session_state.get("query_input", "") or ""
-    st.session_state["applied_query"] = query
-    if before != bool(query.strip()) and st.session_state.get("load_model_defaults", True):
-        for key in _selection_widget_keys():
-            st.session_state.pop(key, None)
+    """Apply the typed query; an empty one removes it."""
+    st.session_state["applied_query"] = st.session_state.get("query_input", "") or ""
 
 
-def _current_defaults(settings: SkimSettings) -> SelectionParams:
-    """The default selection for the current state: with or without the applied query."""
-    st.session_state.setdefault("selection_defaults", settings.selection_defaults())
-    st.session_state.setdefault("query_selection_defaults", settings.selection_defaults(query=True))
-    has_query = bool(st.session_state.get("applied_query", "").strip())
-    return st.session_state["query_selection_defaults" if has_query else "selection_defaults"]
+def _current_model(settings: SkimSettings) -> str:
+    return (st.session_state.get("embedding_model") or "").strip() or settings.embedding.model
 
 
 def _profile_caption(settings: SkimSettings, model: str, device: str, reported: int | None) -> str:
@@ -185,7 +153,7 @@ def _profile_caption(settings: SkimSettings, model: str, device: str, reported: 
 
 def _analysis_settings(settings: SkimSettings) -> SkimSettings:
     """The settings with the analysis options chosen in the sidebar."""
-    model = (st.session_state.get("embedding_model") or "").strip() or settings.embedding.model
+    model = _current_model(settings)
     device = st.session_state.get("device") or settings.embedding.device
     split = bool(st.session_state.get("split_list_items", settings.segmentation.split_list_items))
     return dataclasses.replace(
@@ -196,39 +164,9 @@ def _analysis_settings(settings: SkimSettings) -> SkimSettings:
 
 
 def _save_settings(settings: SkimSettings, params: SelectionParams, target: Path) -> None:
-    """Write the analysis options and ``params``: as ``query_selection`` with a query applied, else as ``selection``."""
-    every_key = frozenset(f.name for f in dataclasses.fields(SelectionParams))
-    base = _analysis_settings(settings)
-    if st.session_state.get("applied_query", "").strip():
-        updated = dataclasses.replace(base, query_selection=dataclasses.asdict(params))
-    else:
-        updated = dataclasses.replace(base, selection=params, explicit_selection=every_key)
+    """Write the analysis options and ``params`` as the ``selection`` section of the settings file."""
     try:
-        updated.save(target)
-    except (SkimError, OSError) as exc:
-        st.error(f"{type(exc).__name__}: {exc}")
-        return
-    _load_settings.clear()
-
-
-def _save_model_defaults(settings: SkimSettings, params: SelectionParams, target: Path, model: str,
-                         reported: int | None) -> None:
-    """Write ``params`` as the defaults of ``model``'s profile, leaving the rest of the file as loaded.
-
-    With a query applied they become the profile's ``query_selection``, else its ``selection``.
-    """
-    embedding = settings.embedding
-    key = embedding.profile_key(model) or model.split(":", 1)[0]
-    if key in embedding.models:
-        profile = embedding.models[key]
-    else:
-        context = min(reported, embedding.max_reported_context) if reported else ModelProfile().context_tokens
-        profile = ModelProfile(context_tokens=context)
-    models = dict(embedding.models)
-    layer = "query_selection" if st.session_state.get("applied_query", "").strip() else "selection"
-    models[key] = dataclasses.replace(profile, **{layer: dataclasses.asdict(params)})
-    try:
-        dataclasses.replace(settings, embedding=dataclasses.replace(embedding, models=models)).save(target)
+        dataclasses.replace(_analysis_settings(settings), selection=params).save(target)
     except (SkimError, OSError) as exc:
         st.error(f"{type(exc).__name__}: {exc}")
         return
@@ -281,7 +219,6 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
         st.checkbox("Split list items", value=settings.segmentation.split_list_items, key="split_list_items",
                     help=HELP["split_list_items"])
         model, reported = _model_picker(settings)
-        st.checkbox("Load model defaults", value=True, key="load_model_defaults", help=HELP["load_model_defaults"])
         device = st.segmented_control("Device", DEVICES, default=settings.embedding.device, key="device",
                                       help=HELP["device"]) or settings.embedding.device
         st.caption(_profile_caption(settings, model, device, reported))
@@ -289,53 +226,52 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
                   help=HELP["analyse"])
 
         st.header("Selection")
-        defaults = _current_defaults(settings)
-        theme = st.segmented_control("Theme", ["auto", "document", "section", "query"],
-                                     default=defaults.theme_mode or "auto", key="theme_mode",
-                                     help=HELP["theme_mode"])
+        defaults = settings.selection_defaults()
         with st.form("query_form", border=False):
             st.text_input("Query", key="query_input", help=HELP["query_input"])
             st.form_submit_button("Apply query", help=HELP["apply_query"], on_click=_apply_query)
-        tau = None
-        if st.toggle("Topic weighting (τ)", value=defaults.tau is not None, key="use_tau",
-                     help=HELP["use_tau"]):
-            start = defaults.tau if defaults.tau in TAU_CHOICES else 0.5
-            tau = st.select_slider("τ (smaller = more focused)", TAU_CHOICES, value=start, key="tau",
-                                   help=HELP["tau"])
-        if tau is None and (st.session_state["applied_query"].strip() or theme in ("section", "query")):
-            st.caption(TAU_OFF_NOTE)
-        budget = _budget_controls(defaults.budget)
+        has_query = bool(st.session_state["applied_query"].strip())
+        budget = _length_controls(settings, defaults.budget, model, has_query)
         with st.expander("More parameters"):
             lexical = st.slider("Lexical weight", 0.0, 2.0, defaults.lexical_weight, 0.1, key="lexical_weight",
                                 help=HELP["lexical_weight"])
-            normalization = st.segmented_control("Adherence normalisation", ["zscore", "rank"],
-                                                 default=defaults.relevance_normalization, key="normalization",
-                                                 help=HELP["normalization"])
             policies = {kind: st.selectbox(f"Policy: {kind.replace('_', ' ')}", ATOMIC_POLICIES,
                                            index=ATOMIC_POLICIES.index(defaults.atomic_policies.get(kind, "select")),
                                            key=f"policy_{kind}", help=policy_help(kind))
                         for kind in POLICY_KEYS}
-        params = SelectionParams(
-            theme_mode=None if theme in (None, "auto") else theme,
-            tau=tau,
-            budget=budget,
-            lexical_weight=lexical,
-            relevance_normalization=normalization or "zscore",
-            atomic_policies=policies,
-        )
+        params = SelectionParams(budget=budget, lexical_weight=lexical, atomic_policies=policies)
         st.divider()
         if st.button("Save settings", icon=":material/save:", key="save_settings", width="stretch",
                      help=HELP["save_settings"].format(path=config_target)):
             _save_settings(settings, params, config_target)
-        if st.button("Save as model defaults", icon=":material/tune:", key="save_model_defaults", width="stretch",
-                     help=HELP["save_model_defaults"].format(path=config_target)):
-            _save_model_defaults(settings, params, config_target, model, reported)
     return params
+
+
+def _length_controls(settings: SkimSettings, default: BudgetSpec, model: str, has_query: bool) -> BudgetSpec:
+    """The length preset, or the custom budget controls; shows what the choice resolves to."""
+    length = st.segmented_control("Length", [*LENGTHS, CUSTOM], default=default.length or CUSTOM, key="length",
+                                  help=HELP["length"]) or (default.length or CUSTOM)
+    if length != CUSTOM:
+        st.session_state["last_length"] = length
+        st.caption(_resolved_caption(settings.resolve_budget(BudgetSpec(length=length), model, has_query), has_query))
+        return BudgetSpec(length=length)
+    # A custom budget starts from what the last preset meant for this model and call.
+    start = BudgetSpec(length=st.session_state["last_length"]) if "last_length" in st.session_state else default
+    budget = _budget_controls(settings.resolve_budget(start, model, has_query))
+    if has_query and budget.mode == "min_coverage":
+        st.caption(HELP["coverage_with_query"])
+    return budget
+
+
+def _resolved_caption(budget: BudgetSpec, has_query: bool) -> str:
+    if budget.mode == "ratio":
+        return f"Ceiling {budget.ratio:.0%} of the original{' (query)' if has_query else ''}."
+    return f"Coverage target {budget.min_coverage:g} for this model."
 
 
 def _budget_controls(default: BudgetSpec) -> BudgetSpec:
     mode = st.segmented_control("Budget", ["min_coverage", "ratio", "max_tokens"],
-                                default=default.mode or "min_coverage", key="budget_mode",
+                                default=default.mode, key="budget_mode",
                                 help=HELP["budget_mode"]) or "min_coverage"
     if mode == "max_tokens":
         value = st.number_input("Max tokens", min_value=1, value=int(default.max_tokens or 1000), step=50,
@@ -384,12 +320,24 @@ def _report(result: SkimResult) -> None:
         budget = f"{report.budget_mode} = {report.budget_value:g}"
         if report.budget_tokens is not None:
             budget += f" (ceiling {report.budget_tokens} tok)"
+        if report.budget_length:
+            budget = f"{report.budget_length} ({budget})"
         st.caption(
-            f"Budget {budget} · theme {report.theme_mode} · {report.model} on {report.device} · "
+            f"Budget {budget} · topic {report.theme_mode} · {report.model} on {report.device} · "
             f"{report.implementation} · language {report.language} · tokens {report.token_estimate}"
         )
         for warning in report.warnings:
             st.warning(warning, icon=":material/info:")
+
+
+def _save_output(analysis: AnalysisData, result: SkimResult) -> None:
+    """Download the condensed text as shown, expanded groups included, with or without markers."""
+    st.subheader("Output")
+    detailed = st.checkbox("Detailed markers", value=True, key="output_detailed", help=HELP["output_detailed"])
+    text = output_text(analysis.document.text, result, st.session_state["expanded"], plain=not detailed)
+    name = output_name(analysis.source_path, analysis.document.input_format)
+    st.download_button("Save output", text, file_name=name, mime="text/plain",
+                       icon=":material/download:", key="save_output", width="stretch", help=HELP["save_output"])
 
 
 def _selection_panel(analysis: AnalysisData, result: SkimResult) -> None:
@@ -466,9 +414,10 @@ with left:
     if heatmap_on:
         st.caption({
             "coverage": "Darker: larger contribution to the weighted coverage when picked.",
-            "relevance": "Darker: closer to the topic (document, section or query).",
+            "relevance": "Darker: closer to the topic (the unit's section, or the query).",
             "combined": "Darker: picked earlier by the selection.",
             "residual": "Darker: cut text that the kept text represents poorly. Kept text is neutral.",
         }[mode])
 with right:
     _selection_panel(analysis, result)
+    _save_output(analysis, result)

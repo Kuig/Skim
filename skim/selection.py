@@ -55,7 +55,7 @@ import math
 from dataclasses import dataclass, field
 
 from skim.analysis import AnalysisData
-from skim.errors import BudgetTooSmallError
+from skim.errors import BudgetTooSmallError, ParameterError
 from skim.layout import Layout
 from skim.models import BudgetSpec, SelectionParams
 from skim.scoring import Scores
@@ -272,12 +272,15 @@ def select(
         scores: Scores for ``params``.
         params: Selection parameters.
         layout: Geometry of the document.
-        budget: Budget with exactly one mode set.
+        budget: Budget with ``ratio``, ``max_tokens`` or ``min_coverage``
+            set; a length preset is resolved by the caller (see
+            :meth:`skim.settings.SkimSettings.resolve_budget`).
 
     Returns:
         The selection and every per-unit score.
 
     Raises:
+        ParameterError: The budget is empty or still a length preset.
         BudgetTooSmallError: Headings, ``keep`` blocks and markers alone
             exceed the ceiling.
     """
@@ -290,8 +293,10 @@ def select(
         rank[step.unit_id] = position
         coverage_gain[step.unit_id] = step.gain
         combined[step.unit_id] = step.ratio
-    mode = budget.mode or "min_coverage"
-    value = budget.value if budget.value is not None else 0.9
+    mode = budget.mode
+    if mode in (None, "length"):
+        raise ParameterError("The selection needs a resolved budget: ratio, max_tokens or min_coverage.")
+    value = budget.value
     budget_tokens: int | None = None
     if mode == "min_coverage":
         kept = _min_coverage_selection(analysis, scores, params, layout, steps, float(value))

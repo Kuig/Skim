@@ -1,6 +1,6 @@
 # Configuration reference
 
-Settings are read from `config.json`: the path given with `--config`, else `config.json` in the current directory, else at the project root. Every key is optional. Unknown keys are ignored with a warning; invalid values stop the program with a message. Dictionaries of named entries (`embedding.models`, `languages`, `selection.atomic_policies`) are merged over the built-in entries; `selection.budget` replaces the default as a whole. The CLI overrides any key with `--set dotted.key=value` (JSON values). MCP clients can change only selection parameters, per call. The GUI's "Save settings" rewrites the file in use (or creates `config.json` in the current directory) with its selection parameters, embedding model, device and list splitting, keeping every other value; with a query applied, the selection parameters go to `query_selection` instead of `selection`; the query itself is never saved, and keys Skim does not know are dropped. Its "Save as model defaults" writes the selection parameters into `embedding.models.<profile>.selection` (or its `query_selection` with a query applied) instead, and changes nothing else.
+Settings are read from `config.json`: the path given with `--config`, else `config.json` in the current directory, else at the project root. Every key is optional. Unknown keys are ignored with a warning; invalid values stop the program with a message. Dictionaries of named entries (`embedding.models`, `languages`, `selection.atomic_policies`) are merged over the built-in entries; `selection.budget` replaces the default as a whole. The CLI overrides any key with `--set dotted.key=value` (JSON values). MCP clients choose, per call, the query, the length or a token ceiling, and the block policies. The GUI's "Save settings" rewrites the file in use (or creates `config.json` in the current directory) with its selection parameters, embedding model, device and list splitting, keeping every other value; the query itself is never saved, and keys Skim does not know are dropped.
 
 ## `embedding`
 
@@ -29,8 +29,7 @@ For Ollama every request carries `truncate: false`, `keep_alive`, the model cont
 | `document_prefix` | `""` | Prepended to every unit before embedding. |
 | `query_prefix` | `""` | Prepended to the query. |
 | `context_tokens` | `2048` | Model context in tokens. |
-| `selection` | `{}` | The model's default selection parameters: a partial `selection` section (see below), with `budget` given whole. |
-| `query_selection` | `{}` | The model's defaults for calls with a query, in the same partial form (see [`query_selection`](#query_selection)). |
+| `length_targets` | `null` | Coverage target (`min_coverage`) of each length preset for a call without a query: `{"short": …, "medium": …, "long": …}`, each in (0, 1], increasing. `null` uses the mean of the built-in profiles' targets. |
 
 A model name is matched exactly, then without its `:tag`, then by the longest profile name it starts with: `embeddinggemma-2:270m` uses `embeddinggemma-2`, `embeddinggemma:latest` uses `embeddinggemma`, and `bge-m3-custom:q8` uses `bge-m3`. Without a match there are no prefixes, and the context is the one the provider reports for the model (Ollama reads it from the model file), capped at `max_reported_context`; when the provider cannot say, 2048 tokens are assumed. The report says which case applied.
 
@@ -39,22 +38,17 @@ A model name is matched exactly, then without its `:tag`, then by the longest pr
 | `bge-m3` | none | none | 8192 |
 | `embeddinggemma` (EmbeddingGemma v1) | `title: none \| text: ` | `task: search result \| query: ` | 2048 |
 | `embeddinggemma-2` (every EmbeddingGemma 2 size) | `title: none \| text: ` | `task: search result \| query: ` | 2048 |
-| `nomic-embed-text` | `search_document: ` | `search_query: ` | 8192 |
-| `mxbai-embed-large` | none | `Represent this sentence for searching relevant passages: ` | 512 |
 
-The calibrated models share the same shape of defaults, listed below.
-- Without a query: the section topic with `tau` 3 and `lexical_weight` 0.5.
-- With a query (`query_selection`): the query topic (`"theme_mode": null` undoes `section`) with `tau` 0.3, rank normalisation and a 30% ceiling, because `min_coverage` saturates with a small `tau`.
+The length presets aim at about 40, 55 and 70% of a typical document. A coverage target gives a different length on each model, because their similarity ranges differ, so each profile has its own:
 
-They differ only in the coverage target. The same length, about half of the original, needs a different target on each model, because their similarity ranges differ.
+| Profile | `short` | `medium` | `long` |
+|---|---|---|---|
+| `bge-m3` | 0.815 | 0.87 | 0.925 |
+| `embeddinggemma` | 0.775 | 0.84 | 0.91 |
+| `embeddinggemma-2` | 0.89 | 0.93 | 0.955 |
+| any other model (the mean) | 0.825 | 0.88 | 0.93 |
 
-| Profile | `selection.budget` | `query_selection.budget` |
-|---|---|---|
-| `bge-m3` | `{"min_coverage": 0.87}` | `{"ratio": 0.3}` |
-| `embeddinggemma` | `{"min_coverage": 0.84}` | `{"ratio": 0.3}` |
-| `embeddinggemma-2` | `{"min_coverage": 0.93}` | `{"ratio": 0.3}` |
-
-`nomic-embed-text`, `mxbai-embed-large` and models without a profile use the global defaults: no `tau` (pure coverage), `min_coverage` 0.9, and no query layer. A coverage target is model-specific: do not reuse one across model families.
+A model without a profile has no prefixes; add a profile with its prefixes, and with `length_targets` measured for it, to use it at its best. With a query the presets are ceilings of 20, 30 and 40% of the original for every model.
 
 ## `implementation`
 
@@ -82,35 +76,19 @@ Built-in lists exist for `en` and `it`; another language code uses the English l
 
 ## `selection`
 
-Defaults of the selection parameters. Each can also be passed per call (CLI flags, MCP arguments, `SelectionParams`).
+Defaults of the selection parameters, the same for every embedding model and for calls with or without a query. Each can also be passed per call (CLI flags, `SelectionParams`; MCP clients pass the length, a token ceiling and the policies).
 
-A parameter not given in the call is resolved in this order:
-1. for a call with a query, a key present in the file's [`query_selection`](#query_selection);
-2. for a call with a query, the `query_selection` of the embedding model's profile;
-3. a key present in this section of the file;
-4. the `selection` of the embedding model's profile;
-5. the global default in the table below.
-
-The more specific layer wins: with a query, the profile's query defaults beat the file's general `selection`. Within a layer the file beats the profile.
-
-Keep in this section only what you want to pin for every model: a file copied whole from `config.json.example`, or saved with the GUI's "Save settings", sets every key, and then the model profiles no longer apply. In the GUI, "Load model defaults" still loads them when you switch model.
+The topic the selection follows is not a setting: the presence of a query chooses it. Without a query each unit is weighed by its closeness to the topic of its own section (the embedding of the section's text), gently; with a query, by its closeness to the query, sharply, so the result concentrates on the passages about it. Reference material and front matter are never part of the section topics, whatever the policies; a section with nothing else takes its nearest ancestor's topic, else the document's. The section passages are embedded once per analysis (about 15% more embedding time).
 
 | Key | Default | Description |
 |---|---|---|
-| `theme_mode` | `null` | `document`, `section`, `query`; `null` means `query` with a query, else `document`. The document and section topics are the embedding of each section's text, the document's being the length-weighted mean of its sections'. They follow what the text is about, so thesis and definition sentences gain adherence and generic sentences and boilerplate lose it. Reference material and front matter are never part of the passages, whatever the policies; a section with nothing else takes its nearest ancestor's topic, else the document's. The passages are embedded once per analysis, the first time a topic is needed (about 15% more embedding time). The topic changes the selection only with `tau`; without it, only the reported adherence. |
-| `tau` | `null` | Topic temperature; `null` gives uniform weights (pure coverage). |
-| `budget` | `{"min_coverage": 0.9}` | One of `ratio` (0 to 1], `max_tokens`, `min_coverage` (0 to 1]. The calibrated models have their own target. |
-| `lexical_weight` | `0.5` | Weight of the bonus for rare terms, numbers and capitalised words. The bonus is scaled by the unit's topic weight, so with `tau` it only rewards on-topic units. A unit is dependent when it opens with a connective of its language, or when it is a later sentence of a list item split into sentences. A dependent unit whose predecessor is cut gets no coverage gain, only its lexical bonus, so it is kept after its predecessor or not at all. |
-| `relevance_normalization` | `"zscore"` | `zscore` or `rank`. |
+| `budget` | `{"length": "medium"}` | One of `length` (`short`, `medium`, `long`; see the presets above), `ratio` (0 to 1], `max_tokens`, `min_coverage` (0 to 1]. With a query, `min_coverage` is reached with very little text, because the weights concentrate on a few units: prefer a length or a ceiling. |
+| `lexical_weight` | `0.5` | Weight of the bonus for rare terms, numbers and capitalised words. The bonus is scaled by the unit's topic weight, so it only rewards on-topic units. A unit is dependent when it opens with a connective of its language, or when it is a later sentence of a list item split into sentences. A dependent unit whose predecessor is cut gets no coverage gain, only its lexical bonus, so it is kept after its predecessor or not at all. |
 | `atomic_policies` | see below | `keep`, `drop` or `select` per atomic block kind, and for `references`. |
 
 Default policies: `code`, `table`, `math` and `html` are `select`; `image` is `keep`; `front_matter` and `references` are `drop`.
 
 `references` applies to reference material whatever its kind: every unit of a reference section (see `segmentation.reference_headings`), the content of a LaTeX `thebibliography` environment, and paragraphs made only of bibliography commands (`\printbibliography`, `\addbibresource{…}`...), and link lists: a list, table or paragraph with at least 3 links whose anchors make up at least 70% of its visible letters and digits (site navigation, navboxes, tag lines). With `drop` it is cut behind one marker that can be expanded, and stays out of the coverage: it has weight 0, is not part of the document and section topics, does not count towards `min_coverage`, and reports residual 0.
-
-## `query_selection`
-
-Defaults for calls with a non-empty query: a partial `selection` section with the same keys and rules, `{}` by default, applied over every `selection` layer (see the order above). Use it for what should differ when a query is given, for example `{"tau": 0.3, "relevance_normalization": "rank"}`, or `{"theme_mode": null}` to undo a general `theme_mode: section` so that the query is the topic. The calibrated profiles fill their own `query_selection` (see above), so with them a query changes the selection out of the box. For a model without a profile, and with this section empty, a query alone does not change the selection: it only matters with `tau`.
 
 ## `state`
 

@@ -14,10 +14,9 @@ from unified_ai_client import ModelInfo
 from skim import logger
 from skim.api import condense
 from skim.gui.file_dialog import pick_document
-from skim.gui.parameter_help import HELP, TAU_OFF_NOTE, policy_help
-from skim.gui.view_model import build_segments, group_heat, heat_values, unit_details
+from skim.gui.parameter_help import HELP, policy_help
+from skim.gui.view_model import build_segments, group_heat, heat_values, output_name, output_text, unit_details
 from skim.models import BudgetSpec, SelectionParams
-from skim.settings import SkimSettings
 from skim.store import ResultStore
 
 from fake_embedder import FakeEmbeddingClient
@@ -37,7 +36,7 @@ def _result(params: SelectionParams | None = None):
     logger.set_backend("silent")
     analysis = analyze_text(DOC)
     result = condense(analysis=analysis, settings=make_settings(), store=ResultStore(),
-                      params=params or SelectionParams(budget=BudgetSpec(ratio=0.5), tau=0.5))
+                      params=params or SelectionParams(budget=BudgetSpec(ratio=0.5)))
     logger.set_backend("console")
     return analysis, result
 
@@ -100,6 +99,20 @@ class ViewModelTest(unittest.TestCase):
         self.assertEqual(visible, render(DOC, result.groups, {first}))
         self.assertTrue(all(s["heat"] is None for s in opened))
 
+    def test_output(self) -> None:
+        _analysis, result = _result()
+        first = result.groups[0].id
+        self.assertEqual(output_text(DOC, result, [], False), result.text)
+        opened = output_text(DOC, result, [first], False)
+        self.assertNotIn(f"[…#{first} ", opened)
+        plain = output_text(DOC, result, [], True)
+        self.assertNotIn("[…#", plain)
+        self.assertEqual(plain.count("[...]"), len(result.groups))
+        self.assertEqual(output_text(DOC, result, [g.id for g in result.groups], True), DOC)
+        self.assertEqual(output_name(Path("notes/doc.md"), "markdown"), "doc.skim.md")
+        self.assertEqual(output_name("a/b.txt", "text"), "b.skim.txt")
+        self.assertEqual(output_name(None, "markdown"), "document.skim.md")
+
     def test_unit_details(self) -> None:
         _analysis, result = _result()
         cut = next(u for u in result.units if not u.kept and u.covered_by is not None)
@@ -127,7 +140,6 @@ class ParameterHelpTest(unittest.TestCase):
         self.assertIn("front matter blocks", policy_help("front_matter"))
         self.assertIn("Bibliography", policy_help("references"))
         self.assertNotIn("—", policy_help("references"))
-        self.assertNotIn("—", TAU_OFF_NOTE)
 
 
 class FileDialogTest(unittest.TestCase):
@@ -162,7 +174,7 @@ class AppTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.models = mock.patch("unified_ai_client.list_models", return_value=[
-            ModelInfo(id="nomic-embed-text:latest", provider="ollama"),
+            ModelInfo(id="embeddinggemma:latest", provider="ollama"),
             ModelInfo(id="llama3:8b", provider="ollama", embeddings=False),
             ModelInfo(id="bge-m3", provider="ollama", embeddings=True),
         ]).start()
@@ -187,6 +199,11 @@ class AppTest(unittest.TestCase):
         self.assertFalse(at.exception)
         self.assertIn("Analyse", at.info[0].value)
 
+    def _apply_query(self, at, query: str):
+        at.text_input(key="query_input").set_value(query)
+        at.button[[b.label for b in at.button].index("Apply query")].click().run()
+        return at
+
     def test_analyse_and_change_parameters(self) -> None:
         at = self._app()
         at.text_input(key="source_path").set_value(str(self.doc))
@@ -196,18 +213,18 @@ class AppTest(unittest.TestCase):
         labels = [m.label for m in at.metric]
         self.assertIn("Coverage", labels)
         first = at.session_state["result"]
+        self.assertEqual((first.report.budget_length, first.report.theme_mode), ("medium", "section"))
+        at.segmented_control(key="length").set_value("short").run()
+        self.assertEqual(at.session_state["result"].report.budget_length, "short")
+        self.assertNotEqual(first.result_id, at.session_state["result"].result_id)
+        at.segmented_control(key="length").set_value("custom").run()
         at.segmented_control(key="budget_mode").set_value("ratio").run()
         self.assertFalse(at.exception)
         self.assertEqual(at.session_state["result"].report.budget_mode, "ratio")
-        self.assertNotEqual(first.result_id, at.session_state["result"].result_id)
-        at.toggle(key="use_tau").set_value(True).run()
-        at.segmented_control(key="theme_mode").set_value("query").run()
+        self._apply_query(at, "cosine similarity")
         self.assertFalse(at.exception)
-        self.assertTrue(any("requires a query" in e.value for e in at.error))
-        at.text_input(key="query_input").set_value("cosine similarity")
-        at.button[[b.label for b in at.button].index("Apply query")].click().run()
-        self.assertFalse(at.exception)
-        self.assertEqual(at.session_state["result"].report.query, "cosine similarity")
+        report = at.session_state["result"].report
+        self.assertEqual((report.query, report.theme_mode), ("cosine similarity", "query"))
         at.toggle(key="condensed").set_value(True).run()
         at.segmented_control(key="heatmap_mode").set_value("residual").run()
         at.toggle(key="weighted_residual").set_value(True).run()
@@ -221,35 +238,59 @@ class AppTest(unittest.TestCase):
         at.run()
         self.assertFalse(at.exception)
         self.assertIn("Similarity of the two units", [m.label for m in at.metric])
+        at.segmented_control(key="length").set_value("custom").run()
         at.segmented_control(key="budget_mode").set_value("max_tokens").run()
         at.number_input(key="budget_tokens").set_value(3).run()
         self.assertFalse(at.exception)
         self.assertTrue(any("minimum reachable size" in e.value for e in at.error))
 
-    def test_controls_have_help_and_tau_note(self) -> None:
+    def test_controls_have_help(self) -> None:
         at = self._app()
         at.text_input(key="source_path").set_value(str(self.doc))
         at.button(key="analyse").click().run()
+        at.segmented_control(key="length").set_value("custom").run()
         main = [at.toggle(key="heatmap_on"), at.segmented_control(key="heatmap_mode"),
-                at.toggle(key="weighted_residual"), at.toggle(key="condensed"), at.button(key="collapse_all")]
-        at.segmented_control(key="theme_mode").set_value("section").run()
-        widgets = [*at.sidebar.slider, *at.sidebar.toggle, *at.sidebar.segmented_control,
+                at.toggle(key="weighted_residual"), at.toggle(key="condensed"), at.button(key="collapse_all"),
+                at.checkbox(key="output_detailed")]
+        widgets = [*at.sidebar.slider, *at.sidebar.toggle, *at.sidebar.segmented_control, *at.sidebar.number_input,
                    *at.sidebar.selectbox, *at.sidebar.text_input, *at.sidebar.checkbox, *at.sidebar.button, *main]
         keys = [w.key for w in widgets]
         self.assertIn("lexical_weight", keys)
-        for removed in ("gamma", "mixed_centroid", "cost_exponent", "dependency_penalty"):
-            self.assertNotIn(removed, keys)
-        self.assertNotIn("mixed", at.segmented_control(key="theme_mode").options)
+        self.assertIn("budget_min_coverage", keys)
+        for absent in ("theme_mode", "use_tau", "tau", "normalization", "load_model_defaults", "save_model_defaults"):
+            self.assertNotIn(absent, keys)
         missing = [w.label for w in widgets if not w.help]
         self.assertEqual(missing, [])
-        self.assertTrue(at.toggle(key="use_tau").value)  # the bge-m3 profile sets tau 3
-        self.assertNotIn(TAU_OFF_NOTE, [c.value for c in at.sidebar.caption])
-        at.toggle(key="use_tau").set_value(False).run()
-        self.assertIn(TAU_OFF_NOTE, [c.value for c in at.sidebar.caption])
-        at.toggle(key="use_tau").set_value(True).run()
+        self.assertEqual(at.segmented_control(key="length").options, ["short", "medium", "long", "custom"])
+
+    def test_length_caption_follows_model_and_query(self) -> None:
+        at = self._app()
+        captions = lambda: " ".join(c.value for c in at.sidebar.caption)  # noqa: E731
+        self.assertEqual(at.segmented_control(key="length").value, "medium")
+        self.assertIn("Coverage target 0.87 for this model.", captions())
+        at.selectbox(key="embedding_model").set_value("embeddinggemma:latest").run()
+        self.assertIn("Coverage target 0.84 for this model.", captions())
+        at.segmented_control(key="length").set_value("short").run()
+        self.assertIn("Coverage target 0.775 for this model.", captions())
+        self._apply_query(at, "cosine similarity")
+        self.assertIn("Ceiling 20% of the original (query).", captions())
+        # a custom budget starts from what the preset meant, here the query ceiling
+        at.segmented_control(key="length").set_value("custom").run()
+        self.assertEqual(at.segmented_control(key="budget_mode").value, "ratio")
+        self.assertEqual(at.slider(key="budget_ratio").value, 0.2)
+        at.segmented_control(key="budget_mode").set_value("min_coverage").run()
+        self.assertIn(HELP["coverage_with_query"], captions())
         self.assertFalse(at.exception)
-        self.assertNotIn(TAU_OFF_NOTE, [c.value for c in at.sidebar.caption])
-        self.assertEqual(at.select_slider(key="tau").help, HELP["tau"])
+
+    def test_save_output(self) -> None:
+        at = self._app()
+        at.text_input(key="source_path").set_value(str(self.doc))
+        at.button(key="analyse").click().run()
+        buttons = at.get("download_button")
+        self.assertEqual(len(buttons), 1)
+        self.assertIn("Save output", str(buttons[0].proto))
+        at.checkbox(key="output_detailed").uncheck().run()
+        self.assertFalse(at.exception)
 
     def test_split_list_items_applies_at_analyse(self) -> None:
         self.doc.write_text("# List\n\n- First sentence. Second sentence.\n- Other item.\n", encoding="utf-8")
@@ -269,121 +310,53 @@ class AppTest(unittest.TestCase):
         self.assertEqual(at.segmented_control(key="device").value, "cpu")
         at.segmented_control(key="device").set_value("gpu").run()
         self.assertIn("on gpu", " ".join(c.value for c in at.sidebar.caption))
-        at.toggle(key="use_tau").set_value(True).run()
-        at.select_slider(key="tau").set_value(0.3).run()
+        at.segmented_control(key="length").set_value("custom").run()
         at.segmented_control(key="budget_mode").set_value("ratio").run()
         at.slider(key="budget_ratio").set_value(0.4).run()
+        at.slider(key="lexical_weight").set_value(1.2).run()
         at.checkbox(key="split_list_items").uncheck().run()
+        self._apply_query(at, "never saved")
         at.button(key="save_settings").click().run()
         self.assertFalse(at.exception)
         self.assertEqual(len(at.sidebar.error), 0)
-        saved = json.loads(self.config.read_text(encoding="utf-8"))
+        text = self.config.read_text(encoding="utf-8")
+        saved = json.loads(text)
         self.assertEqual(saved["implementation"], "python")
         self.assertEqual(saved["embedding"]["device"], "gpu")
         self.assertFalse(saved["segmentation"]["split_list_items"])
-        self.assertEqual(saved["selection"]["tau"], 0.3)
-        self.assertEqual(saved["selection"]["budget"], {"ratio": 0.4, "max_tokens": None, "min_coverage": None})
-        self.assertEqual(saved["query_selection"], {})
-        # with a query applied the controls switch to the query defaults, and saving writes query_selection
-        at.text_input(key="query_input").set_value("never saved")
-        at.button[[b.label for b in at.button].index("Apply query")].click().run()
-        self.assertEqual(at.select_slider(key="tau").value, 0.3)  # the profile's query layer
-        at.select_slider(key="tau").set_value(0.5).run()
-        at.button(key="save_settings").click().run()
-        self.assertFalse(at.exception)
-        saved = json.loads(self.config.read_text(encoding="utf-8"))
-        self.assertEqual(saved["query_selection"]["tau"], 0.5)
-        self.assertEqual(saved["selection"]["tau"], 0.3)
-        self.assertNotIn("never saved", self.config.read_text(encoding="utf-8"))
+        self.assertEqual(saved["selection"]["lexical_weight"], 1.2)
+        self.assertEqual(saved["selection"]["budget"], {"length": None, "ratio": 0.4, "max_tokens": None,
+                                                         "min_coverage": None})
+        self.assertNotIn("never saved", text)
         at = self._app()
         self.assertEqual(at.segmented_control(key="device").value, "gpu")
+        self.assertEqual(at.segmented_control(key="length").value, "custom")
         self.assertEqual(at.segmented_control(key="budget_mode").value, "ratio")
-
-    def test_query_switches_to_the_query_defaults(self) -> None:
-        self.config.write_text(json.dumps({"implementation": "python", "query_selection": {"tau": 0.3}}),
-                               encoding="utf-8")
-        at = self._app()
-        self.assertEqual((at.toggle(key="use_tau").value, at.select_slider(key="tau").value), (True, 3.0))
-        self.assertEqual(at.segmented_control(key="theme_mode").value, "section")
-        at.text_input(key="query_input").set_value("cosine similarity")
-        at.button[[b.label for b in at.button].index("Apply query")].click().run()
-        self.assertFalse(at.exception)
-        self.assertEqual(at.select_slider(key="tau").value, 0.3)
-        self.assertEqual(at.segmented_control(key="theme_mode").value, "auto")
-        self.assertEqual(at.segmented_control(key="budget_mode").value, "ratio")
-        at.text_input(key="query_input").set_value("")
-        at.button[[b.label for b in at.button].index("Apply query")].click().run()
-        self.assertEqual(at.select_slider(key="tau").value, 3.0)
-        at.checkbox(key="load_model_defaults").uncheck().run()
-        at.select_slider(key="tau").set_value(1.0).run()
-        at.text_input(key="query_input").set_value("again")
-        at.button[[b.label for b in at.button].index("Apply query")].click().run()
-        self.assertEqual(at.select_slider(key="tau").value, 1.0)  # kept: the defaults are not reloaded
-
-    def test_model_defaults_load_and_save(self) -> None:
-        at = self._app()
-        self.assertEqual(at.slider(key="budget_min_coverage").value, 0.87)
-        self.assertEqual(at.slider(key="lexical_weight").value, 0.5)
-        self.assertEqual((at.slider(key="budget_min_coverage").min, at.slider(key="budget_min_coverage").max,
-                          at.slider(key="budget_min_coverage").step), (0.7, 0.99, 0.01))
-        at.slider(key="lexical_weight").set_value(1.2).run()
-        at.selectbox(key="embedding_model").set_value("nomic-embed-text:latest").run()
-        self.assertFalse(at.exception)
-        self.assertEqual(at.slider(key="lexical_weight").value, 0.5)  # no profile: the global default
-        self.assertEqual(at.slider(key="budget_min_coverage").value, 0.9)
-        self.assertFalse(at.toggle(key="use_tau").value)
-        at.checkbox(key="load_model_defaults").uncheck().run()
-        at.slider(key="lexical_weight").set_value(0.7).run()
-        at.selectbox(key="embedding_model").set_value("bge-m3").run()
-        self.assertEqual(at.slider(key="lexical_weight").value, 0.7)
-        at.slider(key="budget_min_coverage").set_value(0.86).run()
-        at.button(key="save_model_defaults").click().run()
-        self.assertFalse(at.exception)
+        at.segmented_control(key="length").set_value("long").run()
+        at.button(key="save_settings").click().run()
         saved = json.loads(self.config.read_text(encoding="utf-8"))
-        self.assertEqual(saved["selection"], {})
-        self.assertEqual(saved["embedding"]["model"], "bge-m3")
-        profile = saved["embedding"]["models"]["bge-m3"]
-        self.assertEqual(profile["context_tokens"], 8192)
-        self.assertEqual(profile["selection"]["lexical_weight"], 0.7)
-        self.assertEqual(profile["selection"]["budget"]["min_coverage"], 0.86)
-        reloaded = SkimSettings.load(self.config)
-        self.assertEqual(reloaded.selection_defaults().budget.min_coverage, 0.86)
-        at.selectbox(key="embedding_model").set_value("nomic-embed-text:latest").run()
-        at.button(key="save_model_defaults").click().run()
-        saved = json.loads(self.config.read_text(encoding="utf-8"))
-        self.assertIn("lexical_weight", saved["embedding"]["models"]["nomic-embed-text"]["selection"])
-        # with a query applied the profile's query defaults are written instead
-        at.text_input(key="query_input").set_value("anything")
-        at.button[[b.label for b in at.button].index("Apply query")].click().run()
-        at.toggle(key="use_tau").set_value(True).run()
-        at.select_slider(key="tau").set_value(0.3).run()
-        at.button(key="save_model_defaults").click().run()
-        self.assertFalse(at.exception)
-        saved = json.loads(self.config.read_text(encoding="utf-8"))
-        profile = saved["embedding"]["models"]["nomic-embed-text"]
-        self.assertEqual(profile["query_selection"]["tau"], 0.3)
-        self.assertIsNone(profile["selection"]["tau"])
+        self.assertEqual(saved["selection"]["budget"]["length"], "long")
 
     def test_embedding_model_menu(self) -> None:
         at = self._app()
         menu = at.selectbox(key="embedding_model")
-        self.assertEqual(menu.options, ["bge-m3", "nomic-embed-text:latest"])
+        self.assertEqual(menu.options, ["bge-m3", "embeddinggemma:latest"])
         self.assertEqual(menu.value, "bge-m3")
-        menu.set_value("nomic-embed-text:latest").run()
-        self.assertIn("context 8192 tok · model prefixes", " ".join(c.value for c in at.sidebar.caption))
+        menu.set_value("embeddinggemma:latest").run()
+        self.assertIn("context 2048 tok · model prefixes", " ".join(c.value for c in at.sidebar.caption))
         at.text_input(key="source_path").set_value(str(self.doc))
         at.button(key="analyse").click().run()
         self.assertFalse(at.exception)
-        self.assertEqual(at.session_state["result"].report.model, "nomic-embed-text:latest")
+        self.assertEqual(at.session_state["result"].report.model, "embeddinggemma:latest")
         at.button(key="save_settings").click().run()
         saved = json.loads(self.config.read_text(encoding="utf-8"))
-        self.assertEqual(saved["embedding"]["model"], "nomic-embed-text:latest")
+        self.assertEqual(saved["embedding"]["model"], "embeddinggemma:latest")
         self.models.return_value = [ModelInfo(id="all-minilm", provider="ollama", context_length=512),
                                     ModelInfo(id="mystery", provider="ollama"),
                                     ModelInfo(id="wide", provider="ollama", context_length=262144)]
         at.button(key="refresh_models").click().run()
         menu = at.selectbox(key="embedding_model")
-        self.assertEqual(menu.options, ["nomic-embed-text:latest", "all-minilm", "mystery", "wide"])
+        self.assertEqual(menu.options, ["embeddinggemma:latest", "all-minilm", "mystery", "wide"])
         self.assertIn("is not offered by 'ollama' now", " ".join(c.value for c in at.sidebar.caption))
         menu.set_value("all-minilm").run()
         self.assertIn("No profile for 'all-minilm': no prefixes and the 512-token context reported by 'ollama'",

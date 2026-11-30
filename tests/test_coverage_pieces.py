@@ -8,11 +8,10 @@ from unittest import mock
 from skim import logger, subunits
 from skim.layout import Layout, choose_marker_style
 from skim.models import BudgetSpec, SelectionParams
-from skim.scoring import compute_scores
 from skim.selection import coverage_fraction, full_order, residuals, select
 
 from fake_embedder import FakeEmbeddingClient
-from support import analyze_text, backends, make_settings, topic_vector
+from support import UNIFORM, analyze_text, backends, make_settings, scores_for, topic_vector
 
 DIMS = 32
 _TOPIC_RE = re.compile(r"\bt(\d+)\b")
@@ -44,9 +43,10 @@ def analysis_with(text: str, name: str, chunk: int, client: FakeEmbeddingClient 
 
 
 def run(text: str, name: str, chunk: int, budget: BudgetSpec, params: SelectionParams | None = None):
+    """Select with uniform weights, so that the expectations depend on coverage alone."""
     analysis = analysis_with(text, name, chunk)
     params = params or SelectionParams(lexical_weight=0.0)
-    scores = compute_scores(analysis, params, None)
+    scores = scores_for(analysis, params, None, UNIFORM)
     real = [analysis.real_section_of(i) for i in range(len(analysis.document.units))]
     layout = Layout(analysis.document, analysis.estimator, real, choose_marker_style(text))
     return analysis, scores, layout, select(analysis, scores, params, layout, budget)
@@ -139,7 +139,7 @@ class SelectionWithPiecesTest(unittest.TestCase):
         self.assertEqual(subunits.piece_scale(0), 1.0)
         for name in backends():
             with self.subTest(implementation=name):
-                # ten pieces weigh as two units, so the same table no longer takes the budget
+                # ten pieces weigh as two units, so the same table does not take the budget
                 analysis, _s, _l, outcome = run(self.TEXT, name, 4, BudgetSpec(ratio=0.5))
                 table = len(analysis.document.units) - 1
                 block = analysis.blocks[analysis.block_of[table]]

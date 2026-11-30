@@ -2,9 +2,9 @@
 
 :func:`prepare_analysis` does every step that needs the embedding model and
 returns an :class:`AnalysisData` that the selection phase reuses as is.
-Changing any selection parameter (theme mode, ``tau``, budget,
-policies, penalties) reuses the same analysis without new embeddings; a new
-query costs exactly one embedding, and a query already seen costs none. The
+Changing any selection parameter (budget, lexical weight, policies) reuses
+the same analysis without new embeddings; a new query costs exactly one
+embedding, and a query already seen costs none. The
 text themes (the document and section topics) are embedded the first time
 they are used, one passage per section, and reused afterwards.
 

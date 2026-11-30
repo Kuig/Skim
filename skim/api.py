@@ -47,7 +47,7 @@ __all__ = [
     "default_store",
 ]
 
-DEFAULT_BUDGET = BudgetSpec(min_coverage=0.9)
+DEFAULT_BUDGET = BudgetSpec(length="medium")
 """Budget used when neither the call nor the settings name one."""
 
 _STORE: ResultStore | None = None
@@ -128,49 +128,40 @@ def _has_query(query: str | None) -> bool:
 def build_params(
     settings: SkimSettings | None = None,
     *,
-    query: str | None = None,
-    theme_mode: str | None = None,
-    tau: float | None = None,
+    length: str | None = None,
     ratio: float | None = None,
     max_tokens: int | None = None,
     min_coverage: float | None = None,
     lexical_weight: float | None = None,
-    relevance_normalization: str | None = None,
     atomic_policies: dict[str, str] | None = None,
 ) -> SelectionParams:
     """Selection parameters: the settings' defaults with the given values on top.
 
-    The defaults are :meth:`SkimSettings.selection_defaults`: the built-in
-    values, then the embedding model's profile, then the keys of the settings
-    file's ``selection`` section, and for a call with a ``query`` the
-    ``query_selection`` layers of the profile and of the file. The query only
-    chooses the defaults; it is not stored in the parameters. A budget value
-    given here replaces the default budget entirely, so only one budget mode
-    is ever in force.
-    ``atomic_policies`` entries are merged over the defaults. ``None`` leaves a
-    value at its default; to remove a default ``tau``, set it to ``None`` in the
-    settings.
+    The defaults are the settings' ``selection`` section, the same for every
+    model and call. A budget given here (a ``length`` preset or a value)
+    replaces the default budget entirely, so only one budget mode is ever in
+    force; a preset is resolved per model and per call when the selection
+    runs. ``atomic_policies`` entries are merged over the defaults. ``None``
+    leaves a value at its default.
     """
-    base = (settings or SkimSettings()).selection_defaults(query=_has_query(query))
-    params = replace(base, budget=replace(base.budget), atomic_policies=dict(base.atomic_policies))
-    for name, value in (("theme_mode", theme_mode), ("tau", tau), ("lexical_weight", lexical_weight),
-                        ("relevance_normalization", relevance_normalization)):
-        if value is not None:
-            setattr(params, name, value)
-    if any(v is not None for v in (ratio, max_tokens, min_coverage)):
-        params.budget = BudgetSpec(ratio=ratio, max_tokens=max_tokens, min_coverage=min_coverage)
+    params = (settings or SkimSettings()).selection_defaults()
+    if lexical_weight is not None:
+        params.lexical_weight = lexical_weight
+    if any(v is not None for v in (length, ratio, max_tokens, min_coverage)):
+        params.budget = BudgetSpec(length=length, ratio=ratio, max_tokens=max_tokens, min_coverage=min_coverage)
     if atomic_policies:
         params.atomic_policies.update(atomic_policies)
     return params
 
 
-def _effective(params: SelectionParams, settings: SkimSettings, query: str | None) -> SelectionParams:
-    params.validate(query)
-    if params.budget.mode is None:
-        defaults = settings.selection_defaults(query=_has_query(query)).budget
-        fallback = defaults if defaults.mode else DEFAULT_BUDGET
-        params = replace(params, budget=replace(fallback))
-    return params
+def _effective(
+    params: SelectionParams, settings: SkimSettings, query: str | None, model: str,
+) -> tuple[SelectionParams, str | None]:
+    """The parameters with the budget resolved, and the length preset it came from."""
+    budget = next((b for b in (params.budget, settings.selection.budget) if b.mode), DEFAULT_BUDGET)
+    length = budget.length
+    resolved = settings.resolve_budget(budget, model, _has_query(query))
+    return replace(params, budget=resolved, atomic_policies=dict(params.atomic_policies)), length
 
 
 def _analysis_for(
@@ -218,7 +209,8 @@ def condense(
     Args:
         text: The document text (or give ``path``, or ``analysis``).
         path: File holding the document; ``.txt`` is read as plain text.
-        query: Optional query to orient the topic.
+        query: Optional query. With a query the selection concentrates on the
+            passages about it, and a length preset becomes a ceiling.
         params: Selection parameters; defaults to the settings' ones.
         settings: Settings; defaults to ``config.json`` or built-in defaults.
         language: Language code; detected when ``None``.
@@ -238,14 +230,16 @@ def condense(
             and markers need; the error carries the minimum.
     """
     settings = settings or SkimSettings.load()
-    params = _effective(params or build_params(settings, query=query), settings, query)
+    base = params or build_params(settings)
+    base.validate()
     analysis = _analysis_for(text, path, settings, analysis, cache, input_format, language, client)
+    params, length = _effective(base, settings, query, analysis.model)
     scores = compute_scores(analysis, params, query)
     layout = _layout(analysis)
     outcome = select(analysis, scores, params, layout, params.budget)
     groups = build_groups(layout, outcome.kept, outcome.residual)
     rendered = render(analysis.document.text, groups)
-    report = _report(analysis, scores, outcome, layout, params, query, rendered, has_selection=True)
+    report = _report(analysis, scores, outcome, layout, params, query, rendered, has_selection=True, preset=length)
     result = SkimResult(
         result_id=_result_id(analysis, params, query),
         text=rendered,
@@ -303,11 +297,12 @@ def analyze(
         given.
     """
     settings = settings or SkimSettings.load()
-    base = params or build_params(settings, query=query)
+    base = params or build_params(settings)
     if budget is not None and budget.mode is not None:
         base = replace(base, budget=budget)
-    params = _effective(base, settings, query)
+    base.validate()
     analysis = _analysis_for(text, path, settings, analysis, cache, input_format, language, client)
+    params, length = _effective(base, settings, query, analysis.model)
     scores = compute_scores(analysis, params, query)
     layout = _layout(analysis)
     has_selection = budget is not None and budget.mode is not None
@@ -319,7 +314,8 @@ def analyze(
         outcome = _no_selection(analysis, scores, params, layout)
         groups = []
         rendered_length = len(analysis.document.text)
-    report = _report(analysis, scores, outcome, layout, params, query, None, has_selection, rendered_length)
+    report = _report(analysis, scores, outcome, layout, params, query, None, has_selection, rendered_length,
+                     preset=length if has_selection else None)
     return AnalyzeResult(
         units=_unit_records(analysis, scores, outcome, groups),
         groups=groups,
@@ -359,13 +355,21 @@ def render_partial(
     *,
     store: ResultStore | None = None,
     path: str | Path | None = None,
+    plain: bool = False,
 ) -> str:
     """A result's text with some groups expanded and the other markers unchanged.
+
+    Args:
+        result_id: Identifier returned by :func:`condense`.
+        expanded: Groups to show as original text.
+        store: Result store; defaults to the process-wide one.
+        path: Input document, to find a result saved next to it.
+        plain: Show a plain ``[...]`` instead of each numbered marker.
 
     Raises:
         UnknownResultError: Unknown or expired result, or unknown group.
     """
-    return (store if store is not None else default_store()).render_partial(result_id, expanded, path)
+    return (store if store is not None else default_store()).render_partial(result_id, expanded, path, plain)
 
 
 # ── Assembly ───────────────────────────────────────────────────────────────────
@@ -437,6 +441,7 @@ def _report(
     rendered: str | None,
     has_selection: bool,
     rendered_length: int | None = None,
+    preset: str | None = None,
 ) -> Report:
     estimator = analysis.estimator
     original_tokens = estimator.count(analysis.document.text)
@@ -457,6 +462,7 @@ def _report(
         budget_mode=outcome.budget_mode,
         budget_value=outcome.budget_value,
         budget_tokens=outcome.budget_tokens,
+        budget_length=preset,
         unchanged=outcome.unchanged,
         query=query.strip() if query else None,
         theme_mode=scores.theme_mode,

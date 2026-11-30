@@ -1,15 +1,22 @@
 """Per-unit scores: topic adherence, weights, lexical bonus, dependencies.
 
-**Topic vector.** ``document``: the document's text theme; ``section``: the
-text theme of the unit's own (real, titled or root) section; ``query``: the
-query embedding. Text themes are the embeddings of each
-section's text and their length-weighted mean (see
+**Focus.** The presence of a query chooses the topic and how sharply the
+weights follow it; it is not a parameter. Without a query (:data:`TEXT_FOCUS`)
+each unit follows the text theme of its own (real, titled or root) section,
+with ``tau`` 3 and ``zscore``: a mild preference for the sentences that carry
+the section's subject. With a query (:data:`QUERY_FOCUS`) every unit follows
+the query embedding, with ``tau`` 0.3 and ``rank``: the selection concentrates
+on the passages about the query. Both were calibrated on several embedding
+models and found the same on all of them.
+
+**Topic vector.** Text themes are the embeddings of each section's text and
+their length-weighted mean, the document theme (see
 :meth:`AnalysisData.text_themes`): they follow what the text is about rather
 than the average of its sentences, so thesis and definition sentences rank
 higher and generic ones lower. A section without a passage of its own (only
 reference material or front matter) takes the theme of its nearest ancestor
 that has one, else the document's. A document without any passage has no
-topic: every cosine is 0, so the weights are uniform (as without ``tau``).
+topic: every cosine is 0, so the weights are uniform.
 
 **Adherence.** ``rel(i)`` is the raw cosine between the unit and its topic
 vector, normalised over all units of the document so that ``tau`` means the
@@ -19,9 +26,8 @@ the standard normal quantile of ``(rank + 0.5) / n``. A document whose
 cosines are all equal gets 0 everywhere.
 
 **Weights.** ``w(i) = exp(rel(i) / tau)``, rescaled so that the weights of the
-coverage universe average 1; without ``tau`` every weight is 1 (pure
-coverage). ``drop`` blocks have weight 0: they are never kept and do not count
-in ``F(V)``.
+coverage universe average 1. ``drop`` blocks have weight 0: they are never
+kept and do not count in ``F(V)``.
 
 **Policies.** Reference material (units the parser flags as ``reference``)
 follows the ``references`` policy, ``drop`` by default, whatever its kind;
@@ -34,9 +40,9 @@ letters, its inverse document frequency over the document's units divided by
 ``log(N)``. The sum is divided by the square root of the word count and the
 result scaled so that the highest unit scores 1. The bonus added to a unit's
 gain is ``lexical_weight * w(i) * lexical(i)``: scaled by the topic weight, so
-it stays in the same unit as the gain of the unit covering only itself. Without
-``tau`` every weight is 1; with ``tau`` an off-topic unit gets almost no bonus,
-so names and numbers cannot override the topic.
+it stays in the same unit as the gain of the unit covering only itself. An
+off-topic unit gets almost no bonus, so names and numbers cannot override the
+topic.
 
 **Dependencies.** A unit flagged as dependent by the parser (one opening with
 a connective, or a later sentence of a list item split into sentences) leans
@@ -52,9 +58,32 @@ from dataclasses import dataclass
 from skim.analysis import AnalysisData
 from skim.models import ATOMIC_KINDS, REFERENCES_POLICY_KEY, SelectionParams
 
-__all__ = ["Scores", "compute_scores", "unit_policy"]
+__all__ = ["Focus", "TEXT_FOCUS", "QUERY_FOCUS", "Scores", "compute_scores", "unit_policy"]
 
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
+
+
+@dataclass(frozen=True)
+class Focus:
+    """How the topic weights are built.
+
+    Attributes:
+        theme: Topic vector: ``"section"`` (the unit's section theme),
+            ``"document"`` (the document theme) or ``"query"``.
+        tau: Temperature of the weights; ``None`` gives uniform weights.
+        normalization: Adherence normalisation, ``"zscore"`` or ``"rank"``.
+    """
+
+    theme: str
+    tau: float | None
+    normalization: str
+
+
+TEXT_FOCUS = Focus("section", 3.0, "zscore")
+"""Focus of a call without a query."""
+
+QUERY_FOCUS = Focus("query", 0.3, "rank")
+"""Focus of a call with a query."""
 
 
 @dataclass
@@ -62,7 +91,7 @@ class Scores:
     """Scores of every unit under one set of selection parameters.
 
     Attributes:
-        theme_mode: Theme mode in force.
+        theme_mode: Topic vector in force (the :class:`Focus` theme).
         policy: ``keep``, ``drop`` or ``select`` per unit.
         cosine: Raw cosine between each unit and its topic vector.
         relevance: Normalised adherence.
@@ -108,25 +137,25 @@ def compute_scores(analysis: AnalysisData, params: SelectionParams, query: str |
     Args:
         analysis: The document analysis.
         params: Selection parameters (validated by the caller).
-        query: The query, if any.
+        query: The query, if any; a blank query counts as none.
 
     Returns:
         The scores.
     """
     doc = analysis.document
-    mode = params.effective_theme_mode(query)
+    focus = QUERY_FOCUS if query and query.strip() else TEXT_FOCUS
     policy = [unit_policy(u.kind, params, u.reference) for u in doc.units]
     universe = [i for i, p in enumerate(policy) if p != "drop"]
-    cosine = _topic_cosines(analysis, query, mode)
-    relevance = _normalise(cosine, params.relevance_normalization)
-    weights = _weights(relevance, universe, params.tau, len(doc.units))
+    cosine = _topic_cosines(analysis, query, focus.theme)
+    relevance = _normalise(cosine, focus.normalization)
+    weights = _weights(relevance, universe, focus.tau, len(doc.units))
     predecessor: list[int | None] = [None] * len(doc.units)
     for unit in doc.units:
         if unit.dependent and unit.id > 0 and analysis.block_of[unit.id - 1] == analysis.block_of[unit.id]:
             predecessor[unit.id] = unit.id - 1
     lexical = lexical_scores(analysis)
     return Scores(
-        theme_mode=mode,
+        theme_mode=focus.theme,
         policy=policy,
         cosine=cosine,
         relevance=relevance,

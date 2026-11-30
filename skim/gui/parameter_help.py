@@ -7,14 +7,14 @@ from __future__ import annotations
 
 from skim.models import REFERENCES_POLICY_KEY
 
-__all__ = ["HELP", "TAU_OFF_NOTE", "policy_help"]
+__all__ = ["HELP", "policy_help"]
 
 HELP: dict[str, str] = {
     # Document
     "source_path": "Path of a `.md`, `.markdown` or `.txt` file (`.txt` is read as plain text).",
     "split_list_items": (
         "**On**: a list item of several sentences is split into them, so part of an item can be cut; "
-        "its later sentences lean on the first (see the dependency penalty), so the item's opening goes first. "
+        "its later sentences lean on the first, so they are kept only after it. "
         "**Off**: every item is one unit, kept or cut whole. Applies at the next **Analyse**, since it "
         "changes the units to embed."
     ),
@@ -33,40 +33,25 @@ HELP: dict[str, str] = {
         "Parses the document and computes the embeddings of every unit. This is the only slow step: "
         "every other control re-runs the selection instantly on the same analysis."
     ),
-    # Topic
-    "theme_mode": (
-        "What the adherence of each unit is measured against.\n\n"
-        "- **auto**: the query when one is applied, else the document.\n"
-        "- **document**: the topic of the whole document, embedded from its text; on-topic means "
-        "central to what the document is about.\n"
-        "- **section**: the topic of the unit's own section, embedded from its text; favours the "
-        "sentences closest to what each section is about.\n"
-        "- **query**: the applied query.\n\n"
-        "It changes which units are kept only with topic weighting (τ) on; otherwise it changes "
-        "only the adherence heatmap."
-    ),
+    # Selection
     "query_input": (
         "Text describing what matters, used once you press **Apply query** (a new query costs one "
-        "embedding). It is the topic in the auto and query themes. It changes "
-        "which units are kept only with topic weighting (τ) on."
+        "embedding). Without a query each unit is weighed by how close it is to its own section's "
+        "topic, gently; with one, by how close it is to the query, sharply, so the result concentrates "
+        "on the passages about it."
     ),
-    "apply_query": (
-        "Uses the query typed above; an empty query removes it. Calls with a query have their own "
-        "defaults: with **Load model defaults** on, adding or removing the query resets the controls "
-        "to that set."
+    "apply_query": "Uses the query typed above; an empty query removes it.",
+    "length": (
+        "How much to keep.\n\n"
+        "- **short**, **medium**, **long**: about 40, 55 and 70% of a typical document without a query, "
+        "and 20, 30 and 40% with one. Without a query the exact length adapts to the document: the "
+        "preset is a coverage target calibrated for the embedding model, so a repetitive text "
+        "shrinks more than a dense one. The line below shows what the preset means for this model.\n"
+        "- **custom**: set the budget yourself."
     ),
-    "use_tau": (
-        "**Off**: every unit weighs the same and the selection is pure coverage of the document, "
-        "whatever the theme or query.\n\n"
-        "**On**: units close to the topic weigh more, so losing them costs more and they are kept "
-        "first. The selection stays diverse within the topic, because a unit similar to one "
-        "already kept adds little."
-    ),
-    "tau": (
-        "How sharply the weights favour on-topic units (weight = exp(adherence / τ)).\n\n"
-        "- **1 or more**: a gentle preference, off-topic text still gets covered.\n"
-        "- **about 0.3**: a strong preference.\n"
-        "- **0.1 or less**: nearly topic-only, off-topic text is cut almost entirely."
+    "coverage_with_query": (
+        "With a query the weights concentrate on a few units, so a coverage target is reached with very "
+        "little text: prefer a length preset or a ceiling."
     ),
     # Budget
     "budget_mode": (
@@ -80,9 +65,9 @@ HELP: dict[str, str] = {
     "budget_min_coverage": (
         "How well the kept text must represent the document: each unit counts by its similarity to "
         "the closest kept unit of its section, times its weight. Higher keeps more; a higher target "
-        "never gives a shorter text. Near 1 almost everything is kept. The useful range depends on the "
-        "embedding model: calibrated 0.87 for bge-m3, 0.84 for embeddinggemma (v1) and 0.93 for "
-        "embeddinggemma-2, each giving about half of the original."
+        "never gives a shorter text. Near 1 almost everything is kept. The same target gives different "
+        "lengths on different embedding models: the length presets show the calibrated targets of the "
+        "chosen model."
     ),
     "budget_ratio": (
         "Ceiling on the result as a fraction of the original's estimated tokens. Each marker costs "
@@ -99,33 +84,11 @@ HELP: dict[str, str] = {
         "to overlook. 0 is off; about 0.5 helps keep figures and names; high values let rare words "
         "outweigh coverage."
     ),
-    "normalization": (
-        "How adherence is rescaled before τ applies, so that a given τ behaves alike across "
-        "documents and models.\n\n"
-        "- **zscore**: distance from the mean in standard deviations; keeps how much more "
-        "on-topic a unit is.\n"
-        "- **rank**: the unit's position in the order, mapped to a bell curve; ignores the size of "
-        "the gaps, so a few outliers cannot dominate.\n\n"
-        "It matters only with topic weighting (τ) on."
-    ),
     "save_settings": (
         "Writes the selection parameters, the embedding model, the device and list splitting to "
-        "`{path}`, so the GUI, the CLI and the MCP server start with them. Selection parameters saved "
-        "here win over every model's defaults. With a query applied they are saved as `query_selection`, "
-        "the defaults for calls with a query; without one, as `selection`. The query itself is not saved. "
-        "Every other setting in the file is kept, but the whole file is rewritten in the layout of "
-        "`config.json.example`."
-    ),
-    "save_model_defaults": (
-        "Writes the selection parameters as the defaults of the chosen embedding model, in "
-        "`embedding.models.<profile>.selection` of `{path}`, or in its `query_selection` when a query "
-        "is applied. Nothing else in the file changes; the file's own keys, if any, still win over them."
-    ),
-    "load_model_defaults": (
-        "**On**: choosing another embedding model, or adding or removing the query, resets the "
-        "selection controls to the matching defaults (the model's calibrated profile over the built-in "
-        "values, with its query defaults when a query is applied). **Off**: the controls keep their "
-        "current values."
+        "`{path}`, so the GUI, the CLI and the MCP server start with them. The query itself is not "
+        "saved. Every other setting in the file is kept, but the whole file is rewritten in the layout "
+        "of `config.json.example`."
     ),
     # Document view
     "heatmap_on": "Colours each unit by the score chosen in the heatmap mode.",
@@ -141,12 +104,13 @@ HELP: dict[str, str] = {
     ),
     "condensed": "Shows the result: each cut group becomes a marker; click a marker to expand it in place.",
     "collapse_all": "Folds every expanded marker back.",
+    # Output
+    "output_detailed": (
+        "**On**: each cut group keeps its numbered marker with its size, as on screen. **Off**: each "
+        "cut shows a plain `[...]`, for a reader who only needs to know that something was left out."
+    ),
+    "save_output": "Downloads the condensed text as shown, with the groups you expanded in place.",
 }
-
-TAU_OFF_NOTE = (
-    "Topic weighting is off: every unit weighs the same, so theme and query change only the "
-    "adherence heatmap, not which units are kept."
-)
 
 _POLICY_HELP = (
     "How {kind} blocks are treated. Blocks are never split.\n\n"

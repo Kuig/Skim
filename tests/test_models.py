@@ -5,6 +5,7 @@ import unittest
 
 from skim.errors import BudgetTooSmallError, EmbeddingContextError, ParameterError
 from skim.models import (
+    LENGTHS,
     BudgetSpec,
     ParsedDocument,
     Report,
@@ -22,10 +23,19 @@ class BudgetSpecTest(unittest.TestCase):
         self.assertIsNone(BudgetSpec().value)
         self.assertEqual(BudgetSpec(ratio=0.3).mode, "ratio")
         self.assertEqual(BudgetSpec(max_tokens=50).value, 50)
+        self.assertEqual(BudgetSpec(length="short").mode, "length")
+        self.assertIsNone(BudgetSpec(length="short").value)
 
     def test_mutually_exclusive(self) -> None:
+        for spec in (BudgetSpec(ratio=0.5, min_coverage=0.9), BudgetSpec(length="long", max_tokens=100)):
+            with self.subTest(spec=spec), self.assertRaises(ParameterError):
+                spec.validate()
+
+    def test_lengths(self) -> None:
+        for length in LENGTHS:
+            BudgetSpec(length=length).validate()
         with self.assertRaises(ParameterError):
-            BudgetSpec(ratio=0.5, min_coverage=0.9).validate()
+            BudgetSpec(length="tiny").validate()
 
     def test_ranges(self) -> None:
         for spec in (BudgetSpec(ratio=0), BudgetSpec(ratio=1.2), BudgetSpec(min_coverage=0),
@@ -39,33 +49,12 @@ class BudgetSpecTest(unittest.TestCase):
 
 
 class SelectionParamsTest(unittest.TestCase):
-    def test_theme_mode_resolution(self) -> None:
-        params = SelectionParams()
-        self.assertEqual(params.effective_theme_mode(None), "document")
-        self.assertEqual(params.effective_theme_mode("topic"), "query")
-        self.assertEqual(SelectionParams(theme_mode="section").effective_theme_mode("topic"), "section")
-
-    def test_query_mode_needs_a_query(self) -> None:
-        with self.assertRaises(ParameterError):
-            SelectionParams(theme_mode="query").validate(None)
-        with self.assertRaises(ParameterError):
-            SelectionParams(theme_mode="query").validate("   ")
-        SelectionParams(theme_mode="query").validate("a query")
-
-    def test_mixed_mode_is_gone(self) -> None:
-        with self.assertRaises(ParameterError):
-            SelectionParams(theme_mode="mixed").validate("a query")
-        for removed in ("gamma", "mixed_centroid", "cost_exponent", "dependency_penalty"):
-            with self.subTest(parameter=removed):
-                with self.assertRaises(TypeError):
-                    SelectionParams(**{removed: 1})
+    def test_default_budget_is_the_medium_length(self) -> None:
+        self.assertEqual(SelectionParams().budget, BudgetSpec(length="medium"))
 
     def test_invalid_values(self) -> None:
         cases = [
-            SelectionParams(theme_mode="topic"),
-            SelectionParams(tau=0),
             SelectionParams(lexical_weight=-1),
-            SelectionParams(relevance_normalization="minmax"),
             SelectionParams(atomic_policies={"video": "keep"}),
             SelectionParams(atomic_policies={"code": "maybe"}),
             SelectionParams(budget=BudgetSpec(ratio=0.5, max_tokens=10)),
@@ -107,8 +96,9 @@ class SerialisationTest(unittest.TestCase):
     def test_result_round_trips_through_json(self) -> None:
         report = Report(
             original_tokens=10, result_tokens=5, ratio=0.5, coverage=0.9, budget_mode="min_coverage",
-            budget_value=0.9, budget_tokens=None, unchanged=False, query=None, theme_mode="document",
-            params=SelectionParams(), provider="ollama", model="bge-m3", device="cpu",
+            budget_value=0.9, budget_tokens=None, budget_length=None, unchanged=False, query=None,
+            theme_mode="section",
+            params=SelectionParams(budget=BudgetSpec(min_coverage=0.9)), provider="ollama", model="bge-m3", device="cpu",
             implementation="python", language="it", input_format="markdown", marker_style="square",
             token_estimate="chars/3.6", warnings=["w"],
         )

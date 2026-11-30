@@ -17,16 +17,22 @@ Heatmap values, all in [0, 1]:
   weighted option, ``weight * residual`` divided by its largest value, so only
   losses that matter for the chosen topic stand out. In the condensed view the
   markers take the largest (weighted) residual of their group.
+
+The saved output is the condensed text as shown, with the groups the user
+expanded in place, and numbered or plain ``[...]`` markers.
 """
 from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from skim.models import CutGroup, Span, SkimResult, UnitRecord
+from skim.rendering import render
 
-__all__ = ["HEATMAP_MODES", "HEAT_COLORS", "heat_values", "group_heat", "build_segments", "UnitDetails", "unit_details"]
+__all__ = ["HEATMAP_MODES", "HEAT_COLORS", "heat_values", "group_heat", "build_segments", "UnitDetails", "unit_details",
+           "output_text", "output_name"]
 
 HEATMAP_MODES: tuple[str, ...] = ("coverage", "relevance", "combined", "residual")
 
@@ -170,3 +176,14 @@ def unit_details(text: str, result: SkimResult, unit_id: int) -> UnitDetails:
         return UnitDetails(record, text[record.start:record.end], None, None)
     other = result.units[covering]
     return UnitDetails(record, text[record.start:record.end], text[other.start:other.end], 1.0 - record.residual)
+
+
+def output_text(text: str, result: SkimResult, expanded: Collection[int], plain: bool) -> str:
+    """The condensed text to save: the expanded groups open, the others as numbered or plain markers."""
+    return render(text, result.groups, set(expanded), plain=plain)
+
+
+def output_name(source: str | Path | None, input_format: str) -> str:
+    """File name offered for the saved output: ``<stem>.skim.md``, or ``.txt`` for plain text."""
+    stem = Path(source).stem if source else "document"
+    return f"{stem}.skim.{'txt' if input_format == 'text' else 'md'}"

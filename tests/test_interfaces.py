@@ -95,9 +95,9 @@ class CliTest(InterfaceTestCase):
 
     def test_stdin_input_and_flags(self) -> None:
         code, out, _err = self.cli(
-            "condense", "-", "--config", str(self.config), "--json", "--query", "vectors", "--tau", "0.5",
+            "condense", "-", "--config", str(self.config), "--json", "--query", "vectors",
             "--policy", "code=keep", "--policy", "table=drop", "--set", "embedding.batch_size=4",
-            "--theme-mode", "section", "--lexical-weight", "0.3", "--language", "en", "--input-format", "markdown",
+            "--lexical-weight", "0.3", "--language", "en", "--input-format", "markdown",
             "--min-coverage", "0.7", stdin=DOC,
         )
         self.assertEqual(code, 0)
@@ -105,12 +105,28 @@ class CliTest(InterfaceTestCase):
         params = data["report"]["params"]
         self.assertEqual(params["atomic_policies"]["code"], "keep")
         self.assertEqual(params["atomic_policies"]["table"], "drop")
-        self.assertEqual((params["theme_mode"], params["lexical_weight"], params["tau"]), ("section", 0.3, 0.5))
-        for removed in ("gamma", "mixed_centroid", "cost_exponent", "dependency_penalty"):
-            self.assertNotIn(removed, params)
-        self.assertNotIn("theme_source", params)
-        self.assertEqual(params["budget"], {"ratio": None, "max_tokens": None, "min_coverage": 0.7})
-        self.assertEqual(data["report"]["query"], "vectors")
+        self.assertEqual(params["lexical_weight"], 0.3)
+        self.assertEqual(set(params), {"budget", "lexical_weight", "atomic_policies"})
+        self.assertEqual(params["budget"], {"length": None, "ratio": None, "max_tokens": None, "min_coverage": 0.7})
+        self.assertEqual((data["report"]["query"], data["report"]["theme_mode"]), ("vectors", "query"))
+
+    def test_plain_markers(self) -> None:
+        _code, marked, _err = self.cli("condense", str(self.doc), "--config", str(self.config), "--ratio", "0.5")
+        _code, plain, _err = self.cli("condense", str(self.doc), "--config", str(self.config), "--ratio", "0.5",
+                                      "--plain-markers")
+        self.assertIn("[…#", marked)
+        self.assertNotIn("[…#", plain)
+        self.assertEqual(plain.count("[...]"), marked.count("[…#"))
+        self.assertIn("# Overview", plain)
+        _code, out, _err = self.cli("condense", str(self.doc), "--config", str(self.config), "--ratio", "0.5",
+                                    "--plain-markers", "--json")
+        self.assertIn("[…#", json.loads(out)["text"])
+
+    def test_focus_flags_are_not_offered(self) -> None:
+        for flag in ("--tau", "--theme-mode", "--relevance-normalization"):
+            with self.subTest(flag=flag), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    build_parser().parse_args(["condense", "x", flag, "1"])
 
     def test_analyze(self) -> None:
         code, out, _err = self.cli("analyze", str(self.doc), "--config", str(self.config))
@@ -133,9 +149,14 @@ class CliTest(InterfaceTestCase):
         code, _out, err = self.cli("condense", str(self.doc), "--config", str(self.config), "--set", "embedding.device=tpu")
         self.assertEqual(code, 1)
         self.assertIn("ConfigurationError", err)
+        for budget in (["--ratio", "0.5", "--max-tokens", "9"], ["--length", "short", "--min-coverage", "0.8"]):
+            with self.subTest(budget=budget):
+                code, _out, err = self.cli("condense", str(self.doc), "--config", str(self.config), *budget)
+                self.assertEqual(code, 1)
+                self.assertIn("mutually exclusive", err)
         with redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
-                build_parser().parse_args(["condense", "x", "--ratio", "0.5", "--max-tokens", "9"])
+                build_parser().parse_args(["condense", "x", "--length", "tiny"])
 
     def test_keyboard_interrupt(self) -> None:
         with mock.patch("skim.api.condense", side_effect=KeyboardInterrupt):
@@ -182,7 +203,7 @@ class CliTest(InterfaceTestCase):
 class McpTest(InterfaceTestCase):
     def test_condense_header_and_expand(self) -> None:
         tools = self.tools()
-        answer = tools["skim_condense_text"](path=str(self.doc), ratio=0.5)
+        answer = tools["skim_condense_text"](path=str(self.doc), length="short")
         header, _, body = answer.partition("\n\n")
         self.assertRegex(header, r"^\[skim result_id=[0-9a-f]{16} · \d+ cut groups · ~\d+/\d+ tok · coverage \d\.\d\d\]$")
         result_id = header.split("result_id=")[1].split(" ")[0]
@@ -200,15 +221,23 @@ class McpTest(InterfaceTestCase):
             tools["skim_expand_groups"](result_id="0123456789abcdef", group_ids=[1])
         self.assertIn("UnknownResultError", str(caught.exception))
         with self.assertRaises(ToolError):
-            tools["skim_condense_text"](text=DOC, ratio=0.5, min_coverage=0.5)
+            tools["skim_condense_text"](text=DOC, length="short", max_tokens=200)
         with self.assertRaises(ToolError):
             tools["skim_condense_text"](text=DOC, path=str(self.doc))
         with self.assertRaises(ToolError):
-            tools["skim_condense_text"](text=DOC, theme_mode="query")
+            tools["skim_condense_text"](text=DOC, length="tiny")
+
+    def test_tool_parameters(self) -> None:
+        import inspect
+
+        tools = self.tools()
+        shared = ["text", "path", "query", "length", "max_tokens", "atomic_policies", "language", "input_format"]
+        self.assertEqual(list(inspect.signature(tools["skim_condense_text"]).parameters), [*shared, "structured"])
+        self.assertEqual(list(inspect.signature(tools["skim_analyze_text"]).parameters), shared)
 
     def test_analyze_tool(self) -> None:
         tools = self.tools()
-        data = json.loads(tools["skim_analyze_text"](text=DOC, min_coverage=0.8, tau=0.5))
+        data = json.loads(tools["skim_analyze_text"](text=DOC, length="long"))
         self.assertTrue(data["has_selection"])
         data = json.loads(tools["skim_analyze_text"](text=DOC))
         self.assertFalse(data["has_selection"])
@@ -216,10 +245,9 @@ class McpTest(InterfaceTestCase):
     def test_cli_and_mcp_agree(self) -> None:
         tools = self.tools()
         for flags, kwargs in (
-            (["--ratio", "0.5"], {"ratio": 0.5}),
-            (["--min-coverage", "0.8", "--tau", "0.4", "--query", "cosine"], {"min_coverage": 0.8, "tau": 0.4, "query": "cosine"}),
-            (["--max-tokens", "220", "--policy", "code=drop", "--lexical-weight", "0.5"],
-             {"max_tokens": 220, "atomic_policies": {"code": "drop"}, "lexical_weight": 0.5}),
+            (["--length", "long"], {"length": "long"}),
+            (["--length", "short", "--query", "cosine"], {"length": "short", "query": "cosine"}),
+            (["--max-tokens", "220", "--policy", "code=drop"], {"max_tokens": 220, "atomic_policies": {"code": "drop"}}),
         ):
             with self.subTest(flags=flags):
                 _code, out, _err = self.cli("condense", str(self.doc), "--config", str(self.config), "--json", *flags)

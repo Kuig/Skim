@@ -61,12 +61,8 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
         text: str | None = None,
         path: str | None = None,
         query: str | None = None,
-        ratio: float | None = None,
+        length: str | None = None,
         max_tokens: int | None = None,
-        min_coverage: float | None = None,
-        theme_mode: str | None = None,
-        tau: float | None = None,
-        lexical_weight: float | None = None,
         atomic_policies: dict[str, str] | None = None,
         language: str | None = None,
         input_format: str | None = None,
@@ -96,34 +92,23 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
         residual_mean (0 = well represented by kept text, 1 = nothing similar
         kept): expand the groups with the highest residual first.
 
-        Budget: give at most one of ratio, max_tokens (hard ceilings in estimated
-        tokens, markers included) and min_coverage (keep the shortest text whose
-        weighted coverage reaches that fraction). Prefer min_coverage when the goal
-        is to drop redundancy without losing topics and the length may vary; use a
-        ceiling when the result must fit a fixed context. Default: the server's
-        configured budget, else the embedding model's calibrated target
-        (min_coverage 0.87 for bge-m3, 0.84 for embeddinggemma, 0.93 for
-        embeddinggemma-2; with a query, ratio 0.3), else 0.9. With
-        a query and tau of 0.5 or less, prefer a ceiling: the weighted coverage
-        saturates quickly and min_coverage keeps very little.
+        Query: without one, Skim keeps what best covers every section of the
+        document; with one, it concentrates on the passages about the query and
+        keeps little else.
+
+        Budget: give at most one of length and max_tokens. length is 'short',
+        'medium' (the default) or 'long': about 40, 55 and 70% of the text
+        without a query, 20, 30 and 40% with one. Without a query the exact
+        length adapts to the document: a repetitive text loses more than a dense
+        one. max_tokens is a hard ceiling in estimated tokens, markers included:
+        use it when the result must fit a fixed context.
 
         Args:
             text: The document text. Give either text or path, not both.
             path: Path of a .md or .txt file on the server's machine.
-            query: Optional text describing what matters; orients the selection.
-            ratio: Ceiling as a fraction of the original estimated tokens, in (0, 1].
-            max_tokens: Ceiling in estimated tokens.
-            min_coverage: Target weighted coverage in (0, 1].
-            theme_mode: 'document', 'section' or 'query' (default: the model's
-                calibrated default, 'section' for bge-m3 and embeddinggemma
-                without a query; the query when one is given).
-            tau: Topic temperature; smaller values (e.g. 0.3) concentrate on the
-                topic. Absent means the server's default for the call: the
-                calibrated models use 3 without a query and 0.3 with one. A
-                model without a profile has no tau, so its selection is pure
-                coverage and a query does not change which units are kept: set
-                tau together with the query.
-            lexical_weight: Bonus for rare terms, numbers and proper nouns (0 = off).
+            query: Optional text describing what matters.
+            length: 'short', 'medium' or 'long' (default: 'medium').
+            max_tokens: Ceiling in estimated tokens, instead of length.
             atomic_policies: Per block kind ('code', 'table', 'math', 'html',
                 'image', 'front_matter') and for 'references' (bibliography,
                 external links and similar sections, and lists or tables made
@@ -142,8 +127,7 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             condensed text.
         """
         def call() -> str:
-            params = _params(query=query, theme_mode=theme_mode, tau=tau, ratio=ratio, max_tokens=max_tokens,
-                             min_coverage=min_coverage, lexical_weight=lexical_weight, atomic_policies=atomic_policies)
+            params = _params(length=length, max_tokens=max_tokens, atomic_policies=atomic_policies)
             result = condense(text, path=path, query=query, params=params, settings=config, language=language,
                               input_format=input_format, cache=cache, store=store)
             if structured:
@@ -157,12 +141,8 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
         text: str | None = None,
         path: str | None = None,
         query: str | None = None,
-        ratio: float | None = None,
+        length: str | None = None,
         max_tokens: int | None = None,
-        min_coverage: float | None = None,
-        theme_mode: str | None = None,
-        tau: float | None = None,
-        lexical_weight: float | None = None,
         atomic_policies: dict[str, str] | None = None,
         language: str | None = None,
         input_format: str | None = None,
@@ -171,8 +151,8 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
 
         Returns, for each unit (sentence, list item, block), its offsets, section,
         topical adherence, coverage score, combined score and rank in the greedy
-        order. With a budget (ratio, max_tokens or min_coverage) it also returns
-        the hypothetical selection: which units would be kept, the cut groups and
+        order. With a budget (length or max_tokens) it also returns the
+        hypothetical selection: which units would be kept, the cut groups and
         each unit's residual (how poorly the kept text represents it). Same
         guarantees and limits as skim_condense_text.
 
@@ -180,13 +160,8 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             text: The document text. Give either text or path, not both.
             path: Path of a .md or .txt file on the server's machine.
             query: Optional text describing what matters.
-            ratio: Hypothetical ceiling as a fraction of the original tokens.
+            length: Hypothetical length: 'short', 'medium' or 'long'.
             max_tokens: Hypothetical ceiling in estimated tokens.
-            min_coverage: Hypothetical target weighted coverage.
-            theme_mode: 'document', 'section' or 'query'.
-            tau: Topic temperature; absent means the server's default for the
-                call, as in skim_condense_text.
-            lexical_weight: Bonus for rare terms and numbers.
             atomic_policies: Per block kind, and 'references': 'keep', 'drop'
                 or 'select'.
             language: Language code (default: detected).
@@ -196,9 +171,8 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             The analysis as JSON.
         """
         def call() -> str:
-            params = _params(query=query, theme_mode=theme_mode, tau=tau, lexical_weight=lexical_weight,
-                             atomic_policies=atomic_policies)
-            budget = BudgetSpec(ratio=ratio, max_tokens=max_tokens, min_coverage=min_coverage)
+            params = _params(atomic_policies=atomic_policies)
+            budget = BudgetSpec(length=length, max_tokens=max_tokens)
             result = analyze(text, path=path, query=query, params=params, budget=budget if budget.mode else None,
                              settings=config, language=language, input_format=input_format, cache=cache)
             return result.to_json(indent=None)

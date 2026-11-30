@@ -7,10 +7,12 @@ import unittest
 from skim import logger
 from skim.errors import SkimError
 from skim.models import SelectionParams
-from skim.scoring import compute_scores
+from skim.scoring import Focus, compute_scores
 
 from fake_embedder import FakeEmbeddingClient
-from support import analyze_text, backends, make_settings
+from support import analyze_text, backends, make_settings, scores_for
+
+DOCUMENT = Focus("document", 1.0, "zscore")
 
 TEXT = (
     "---\ntitle: x\n---\n\n"
@@ -65,13 +67,13 @@ class TextThemesTest(unittest.TestCase):
             with self.subTest(implementation=name):
                 analysis, client = self._analysis(name)
                 calls = client.call_count
-                text = compute_scores(analysis, SelectionParams(tau=1.0), None)
+                text = scores_for(analysis, SelectionParams(), None, DOCUMENT)
                 after_first = client.call_count
                 self.assertGreater(after_first, calls)
-                compute_scores(analysis, SelectionParams(tau=1.0, theme_mode="section"), None)
-                compute_scores(analysis, SelectionParams(tau=0.5), None)
+                compute_scores(analysis, SelectionParams(), None)
+                scores_for(analysis, SelectionParams(), None, Focus("document", 0.5, "rank"))
                 # policies do not change the passages: still no new embedding
-                compute_scores(analysis, SelectionParams(tau=1.0, atomic_policies={"front_matter": "select"}), None)
+                compute_scores(analysis, SelectionParams(atomic_policies={"front_matter": "select"}), None)
                 self.assertEqual(client.call_count, after_first)
                 _sections, document = analysis.text_themes()
                 unit = 4  # "Dogs bark loudly."
@@ -82,7 +84,8 @@ class TextThemesTest(unittest.TestCase):
         for name in backends():
             with self.subTest(implementation=name):
                 analysis, _client = self._analysis(name)
-                scores = compute_scores(analysis, SelectionParams(theme_mode="section"), None)
+                scores = compute_scores(analysis, SelectionParams(), None)
+                self.assertEqual(scores.theme_mode, "section")
                 sections, _document = analysis.text_themes()
                 for unit in scores.universe:
                     vector = sections[analysis.real_section_of(unit)]
@@ -95,7 +98,7 @@ class TextThemesTest(unittest.TestCase):
         settings = make_settings("python", embedding={"oversize_policy": "error",
                                                       "models": {"fake": {"context_tokens": 300}}, "model": "fake"})
         analysis = analyze_text(long_text, client=client, settings=settings)
-        scores = compute_scores(analysis, SelectionParams(tau=1.0), None)
+        compute_scores(analysis, SelectionParams(), None)
         sections, document = analysis.text_themes()
         self.assertEqual(len(sections), 1)
         self.assertIsNotNone(document)
@@ -117,7 +120,7 @@ class TextThemesTest(unittest.TestCase):
             with self.subTest(implementation=name):
                 analysis = analyze_text(text, client=FakeEmbeddingClient(), implementation=name,
                                         settings=make_settings(name))
-                params = SelectionParams(theme_mode="section", atomic_policies={"references": "select"})
+                params = SelectionParams(atomic_policies={"references": "select"})
                 scores = compute_scores(analysis, params, None)
                 sections, document = analysis.text_themes()
                 units = analysis.document.units
@@ -138,12 +141,12 @@ class TextThemesTest(unittest.TestCase):
         policies = {"front_matter": "select"}
         for mode in ("document", "section"):
             with self.subTest(mode=mode):
-                scores = compute_scores(analysis, SelectionParams(theme_mode=mode, tau=1.0, atomic_policies=policies),
-                                        None)
+                scores = scores_for(analysis, SelectionParams(atomic_policies=policies), None,
+                                    Focus(mode, 1.0, "zscore"))
                 self.assertEqual(len(scores.cosine), len(analysis.document.units))
                 self.assertTrue(all(c == 0.0 for c in scores.cosine))
                 self.assertEqual([scores.weights[i] for i in scores.universe], [1.0] * len(scores.universe))
-        with_query = compute_scores(analysis, SelectionParams(theme_mode="query", atomic_policies=policies), "titles")
+        with_query = compute_scores(analysis, SelectionParams(atomic_policies=policies), "titles")
         query = analysis.query_vector("titles")
         self.assertAlmostEqual(with_query.cosine[0], cosine(analysis.backend.row(analysis.vectors, 0), query),
                                places=9)

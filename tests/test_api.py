@@ -12,11 +12,12 @@ from skim import logger
 from skim.api import AnalysisCache, analyze, build_params, condense, expand, load_source, render_partial
 from skim.errors import BudgetTooSmallError, ParameterError, UnknownResultError
 from skim.models import BudgetSpec, SelectionParams
-from skim.rendering import render
+from skim.rendering import PLAIN_MARKER, render
+from skim.scoring import Focus
 from skim.store import ResultStore, StoredResult, sidecar_path_for
 
 from fake_embedder import FakeEmbeddingClient
-from support import backends, make_settings, topic_vector
+from support import backends, make_settings, topic_vector, with_focus
 
 MARKER_RE = re.compile(r"[\[⟦⟪]…#(\d+) · [^\]⟧⟫]* · ~\d+ tok[\]⟧⟫]")
 
@@ -116,11 +117,11 @@ class ExtractiveInvariantTest(ApiTestCase):
         for seed in range(25):
             text = generated_document(seed)
             for k, budget in enumerate(budgets):
-                params = SelectionParams(budget=budget, tau=[None, 0.5, 3.0][k % 3],
-                                         lexical_weight=0.3 * (k % 2), theme_mode=[None, "section"][k % 2])
-                with self.subTest(seed=seed, budget=budget):
+                params = SelectionParams(budget=budget, lexical_weight=0.3 * (k % 2))
+                query = [None, "alpha beta"][k % 2]
+                with self.subTest(seed=seed, budget=budget, query=query):
                     try:
-                        result = self.run_condense(text, params=params)
+                        result = self.run_condense(text, params=params, query=query)
                     except BudgetTooSmallError as exc:
                         self.assertGreater(exc.min_tokens, budget.max_tokens or 0)
                         continue
@@ -147,8 +148,10 @@ class MarkerTest(ApiTestCase):
         explicit = {"Important alpha content here.": topic_vector(0), "More alpha here.": topic_vector(0, 1),
                     noise_one: topic_vector(1), noise_two: topic_vector(1, 1),
                     "alpha": topic_vector(0)}
-        params = SelectionParams(tau=0.05, budget=BudgetSpec(min_coverage=0.6))
-        result = self.run_condense(text, client=FakeEmbeddingClient(explicit=explicit), params=params, query="alpha")
+        params = SelectionParams(budget=BudgetSpec(min_coverage=0.6))
+        with with_focus(Focus("query", 0.05, "zscore"), "alpha"):
+            result = self.run_condense(text, client=FakeEmbeddingClient(explicit=explicit), params=params,
+                                       query="alpha")
         section_groups = [g for g in result.groups if g.level == "section"]
         self.assertEqual(len(section_groups), 1)
         self.assertIn("# Drop\n\n[…#", result.text)
@@ -325,9 +328,9 @@ class EdgeCaseTest(ApiTestCase):
         with self.assertRaises(ParameterError):
             self.run_condense(params=SelectionParams(budget=BudgetSpec(ratio=0.5, min_coverage=0.5)))
         with self.assertRaises(ParameterError):
-            self.run_condense(params=SelectionParams(theme_mode="query"))
+            self.run_condense(params=SelectionParams(budget=BudgetSpec(length="tiny")))
         with self.assertRaises(ParameterError):
-            self.run_condense(params=SelectionParams(theme_mode="mixed"), query="cosine")
+            self.run_condense(params=SelectionParams(lexical_weight=-1), query="cosine")
         with self.assertRaises(ParameterError):
             condense(None, settings=make_settings(), client=FakeEmbeddingClient(), store=self.store)
 
@@ -343,7 +346,7 @@ class EdgeCaseTest(ApiTestCase):
 
 class DeterminismTest(ApiTestCase):
     def test_identical_runs(self) -> None:
-        params = SelectionParams(budget=BudgetSpec(ratio=0.5), tau=0.4, lexical_weight=0.2)
+        params = SelectionParams(budget=BudgetSpec(ratio=0.5), lexical_weight=0.2)
         first = self.run_condense(params=params, query="vectors")
         second = self.run_condense(params=params, query="vectors")
         self.assertEqual(first.to_json(), second.to_json())
@@ -355,9 +358,10 @@ class DeterminismTest(ApiTestCase):
         for name in backends():
             for seed in range(6):
                 text = generated_document(seed)
-                params = SelectionParams(budget=BudgetSpec(ratio=0.5), tau=0.5, lexical_weight=0.3)
+                params = SelectionParams(budget=BudgetSpec(ratio=0.5), lexical_weight=0.3)
                 try:
-                    results.append((name, seed, self.run_condense(text, implementation=name, params=params)))
+                    results.append((name, seed, self.run_condense(text, implementation=name, params=params,
+                                                                  query=["alpha", None][seed % 2])))
                 except BudgetTooSmallError:
                     continue
         by_seed: dict[int, list] = {}
@@ -385,11 +389,11 @@ class SeparationTest(ApiTestCase):
         condense(DOC, settings=settings, client=client, cache=cache, store=self.store)
         calls = client.call_count
         variants = [
-            SelectionParams(tau=0.3),
-            SelectionParams(tau=0.3, budget=BudgetSpec(ratio=0.4)),
+            SelectionParams(budget=BudgetSpec(length="short")),
+            SelectionParams(budget=BudgetSpec(ratio=0.4)),
             SelectionParams(lexical_weight=0.9, budget=BudgetSpec(max_tokens=150)),
             SelectionParams(atomic_policies={"code": "keep", "table": "drop"}),
-            SelectionParams(relevance_normalization="rank", lexical_weight=1.0, theme_mode="section"),
+            SelectionParams(lexical_weight=1.0, budget=BudgetSpec(min_coverage=0.7)),
         ]
         for params in variants:
             condense(DOC, settings=settings, client=client, cache=cache, store=self.store, params=params)
@@ -398,7 +402,7 @@ class SeparationTest(ApiTestCase):
         condense(DOC, settings=settings, client=client, cache=cache, store=self.store, query="cosine")
         self.assertEqual(client.call_count, calls + 1)
         condense(DOC, settings=settings, client=client, cache=cache, store=self.store, query="cosine",
-                 params=SelectionParams(theme_mode="query", tau=0.2))
+                 params=SelectionParams(budget=BudgetSpec(length="long")))
         self.assertEqual(client.call_count, calls + 1)
         self.assertEqual(len(cache), 1)
 
@@ -494,7 +498,7 @@ class AnalyzeTest(ApiTestCase):
         for name in backends():
             for budget in (BudgetSpec(ratio=0.5), BudgetSpec(min_coverage=0.8)):
                 with self.subTest(implementation=name, budget=budget):
-                    params = SelectionParams(tau=0.5, budget=budget)
+                    params = SelectionParams(budget=budget)
                     settings = make_settings(name)
                     condensed = condense(DOC, settings=settings, client=FakeEmbeddingClient(), params=params,
                                          store=self.store, query="similarity")
@@ -510,6 +514,25 @@ class AnalyzeTest(ApiTestCase):
                                          (h.kept, h.residual, h.covered_by, h.group_id))
                     self.assertEqual(condensed.groups, hypothetical.groups)
                     self.assertEqual(condensed.report.result_tokens, hypothetical.report.result_tokens)
+
+
+class PlainMarkersTest(ApiTestCase):
+    def test_generated_documents(self) -> None:
+        for seed in range(15):
+            text = generated_document(seed)
+            try:
+                result = self.run_condense(text, params=SelectionParams(budget=BudgetSpec(ratio=0.4)))
+            except BudgetTooSmallError:
+                continue
+            with self.subTest(seed=seed):
+                plain = render(text, result.groups, plain=True)
+                self.assertNotIn("[…#", plain)
+                # only the marker text changes: same layout as the numbered markers
+                self.assertEqual(MARKER_RE.sub(PLAIN_MARKER, result.text), plain)
+                self.assertEqual(render(text, result.groups, {g.id for g in result.groups}, plain=True), text)
+                first = result.groups[0].id
+                self.assertEqual(render_partial(result.result_id, [first], store=self.store, plain=True),
+                                 MARKER_RE.sub(PLAIN_MARKER, render(text, result.groups, {first})))
 
 
 class ResidualGroupTest(ApiTestCase):
@@ -531,35 +554,31 @@ class ResidualGroupTest(ApiTestCase):
 
 class BuildParamsTest(unittest.TestCase):
     def test_overrides(self) -> None:
-        settings = make_settings(selection={"tau": 0.7, "atomic_policies": {"code": "keep"}})
-        params = build_params(settings, lexical_weight=0.2, ratio=0.3, atomic_policies={"table": "drop"})
-        self.assertEqual(params.tau, 0.7)
-        self.assertEqual(params.lexical_weight, 0.2)
+        settings = make_settings(selection={"lexical_weight": 0.7, "atomic_policies": {"code": "keep"}})
+        params = build_params(settings, ratio=0.3, atomic_policies={"table": "drop"})
+        self.assertEqual(params.lexical_weight, 0.7)
         self.assertEqual(params.budget, BudgetSpec(ratio=0.3))
         self.assertEqual(params.atomic_policies["code"], "keep")
         self.assertEqual(params.atomic_policies["table"], "drop")
         self.assertEqual(settings.selection.atomic_policies.get("table"), "select")
-        self.assertEqual(build_params(settings).budget, BudgetSpec(min_coverage=0.87))
-        self.assertEqual(build_params().budget, BudgetSpec(min_coverage=0.87))
-        unknown = make_settings(embedding={"model": "unknown-model"})
-        self.assertEqual(build_params(unknown).budget, BudgetSpec(min_coverage=0.9))
-        self.assertEqual(build_params(unknown).lexical_weight, 0.5)
+        self.assertEqual(build_params(settings, lexical_weight=0.2).lexical_weight, 0.2)
+        self.assertEqual(build_params(settings).budget, BudgetSpec(length="medium"))
+        self.assertEqual(build_params().budget, BudgetSpec(length="medium"))
+        self.assertEqual(build_params(settings, length="short").budget, BudgetSpec(length="short"))
 
-    def test_profile_and_file_precedence(self) -> None:
+    def test_the_model_resolves_the_preset(self) -> None:
         gemma = make_settings(embedding={"model": "embeddinggemma-2:270m"})
-        params = build_params(gemma)
-        self.assertEqual((params.budget, params.tau, params.lexical_weight),
-                         (BudgetSpec(min_coverage=0.93), 3.0, 0.5))
+        self.assertEqual(build_params(gemma), build_params())
         pinned = make_settings(embedding={"model": "embeddinggemma-2:270m"},
                                selection={"lexical_weight": 0.0, "budget": {"ratio": 0.4}})
-        params = build_params(pinned)
-        self.assertEqual((params.budget, params.tau, params.lexical_weight),
-                         (BudgetSpec(ratio=0.4), 3.0, 0.0))
-        self.assertEqual(build_params(pinned, lexical_weight=0.2).lexical_weight, 0.2)
+        self.assertEqual((build_params(pinned).budget, build_params(pinned).lexical_weight),
+                         (BudgetSpec(ratio=0.4), 0.0))
         logger.set_backend("silent")
         self.addCleanup(logger.set_backend, "console")
         result = condense(DOC, settings=gemma, client=FakeEmbeddingClient(), store=ResultStore())
         self.assertEqual((result.report.budget_mode, result.report.budget_value), ("min_coverage", 0.93))
+        result = condense(DOC, settings=pinned, client=FakeEmbeddingClient(), store=ResultStore())
+        self.assertEqual((result.report.budget_mode, result.report.budget_length), ("ratio", None))
 
 
 if __name__ == "__main__":
