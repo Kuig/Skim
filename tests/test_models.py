@@ -3,9 +3,12 @@ from __future__ import annotations
 import json
 import unittest
 
-from skim.errors import BudgetTooSmallError, EmbeddingContextError, ParameterError
+from skim.errors import BudgetTooSmallError, EmbeddingContextError, ParameterError, UnknownResultError
+from skim.settings import SkimSettings
 from skim.models import (
+    DEFAULT_LENGTH,
     LENGTHS,
+    CutGroup,
     BudgetSpec,
     ParsedDocument,
     Report,
@@ -49,12 +52,17 @@ class BudgetSpecTest(unittest.TestCase):
 
 
 class SelectionParamsTest(unittest.TestCase):
-    def test_default_budget_is_the_medium_length(self) -> None:
-        self.assertEqual(SelectionParams().budget, BudgetSpec(length="medium"))
+    def test_default_budget(self) -> None:
+        # no budget in the parameters; the settings' default budget is the medium length
+        self.assertEqual(SelectionParams().budget, BudgetSpec())
+        self.assertEqual(SkimSettings().selection.budget, BudgetSpec(length=DEFAULT_LENGTH))
+        self.assertEqual(DEFAULT_LENGTH, "medium")
 
     def test_invalid_values(self) -> None:
         cases = [
             SelectionParams(lexical_weight=-1),
+            SelectionParams(lexical_weight=float("nan")),
+            SelectionParams(lexical_weight=float("inf")),
             SelectionParams(atomic_policies={"video": "keep"}),
             SelectionParams(atomic_policies={"code": "maybe"}),
             SelectionParams(budget=BudgetSpec(ratio=0.5, max_tokens=10)),
@@ -97,7 +105,7 @@ class SerialisationTest(unittest.TestCase):
         report = Report(
             original_tokens=10, result_tokens=5, ratio=0.5, coverage=0.9, budget_mode="min_coverage",
             budget_value=0.9, budget_tokens=None, budget_length=None, unchanged=False, query=None,
-            theme_mode="section",
+            focus="section",
             params=SelectionParams(budget=BudgetSpec(min_coverage=0.9)), provider="ollama", model="bge-m3", device="cpu",
             implementation="python", language="it", input_format="markdown", marker_style="square",
             token_estimate="chars/3.6", warnings=["w"],
@@ -107,6 +115,21 @@ class SerialisationTest(unittest.TestCase):
         self.assertEqual(data["report"]["params"]["budget"]["min_coverage"], 0.9)
         self.assertEqual(data["result_id"], "abc")
         self.assertEqual(result.to_dict()["report"]["warnings"], ["w"])
+
+    def test_result_renders_and_expands_itself(self) -> None:
+        original = "Keep this. Cut this part. Keep too."
+        group = CutGroup(id=1, unit_ids=[1], level="inline", start=11, end=25, tokens=4, residual_max=0.5,
+                         residual_mean=0.5, marker="[…#1 · 1 sentence · ~4 tok]")
+        result = SkimResult(result_id="abc", text="", units=[], groups=[group], sections=[], report=None,  # type: ignore[arg-type]
+                            original=original)
+        self.assertEqual(result.render(), "Keep this. […#1 · 1 sentence · ~4 tok] Keep too.")
+        self.assertEqual(result.render(plain=True), "Keep this. [...] Keep too.")
+        self.assertEqual(result.render([1]), original)
+        self.assertEqual(result.expand([1]), {1: "Cut this part."})
+        for call in (lambda: result.render([2]), lambda: result.expand([2])):
+            with self.assertRaises(UnknownResultError):
+                call()
+        self.assertNotIn("original", repr(result))
 
 
 class ErrorsTest(unittest.TestCase):

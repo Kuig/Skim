@@ -34,6 +34,7 @@ from __future__ import annotations
 import re
 
 from skim.language import LanguageResources
+from skim.markdown_text import trim
 
 __all__ = ["MAX_ENCLOSED_CHARS", "split_sentences"]
 
@@ -62,44 +63,57 @@ def split_sentences(text: str, start: int, end: int, resources: LanguageResource
         sentence.
     """
     region = text[start:end]
+    cuts = _boundaries(region, resources) + [len(region)]
+    pieces = list(zip([0, *cuts[:-1]], cuts))
+    sentences = _merge_fragments(region, pieces)
+    return [(start + s, start + e) for s, e in sentences]
+
+
+def _boundaries(region: str, resources: LanguageResources) -> list[int]:
+    """Offsets where a sentence ends: after a terminator, outside enclosures, before a sentence start."""
     enclosures = _enclosures(region)
     boundaries: list[int] = []
     for match in _TERMINATOR_RE.finditer(region):
         cut = match.end()
         nxt = _next_word_start(region, cut)
-        if nxt is None:
-            continue
-        if not _starts_sentence(region, nxt):
+        if nxt is None or not _starts_sentence(region, nxt):
             continue
         if any(open_pos < cut <= close_pos for open_pos, close_pos in enclosures):
             continue
         if match.group(0).startswith(".") and not _period_ends_sentence(region, match.start(), nxt, resources):
             continue
         boundaries.append(cut)
+    return boundaries
 
-    pieces: list[tuple[int, int]] = []
-    previous = 0
-    for cut in boundaries + [len(region)]:
-        pieces.append((previous, cut))
-        previous = cut
 
+def _merge_fragments(region: str, pieces: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Trim the pieces and join those without a letter or digit to a neighbour.
+
+    A piece without a letter or digit joins the sentence before it; a leading
+    one joins the sentence after it. A region with no letter or digit at all
+    gives no sentence.
+    """
     sentences: list[tuple[int, int]] = []
     for piece_start, piece_end in pieces:
-        trimmed = _trim(region, piece_start, piece_end)
+        trimmed = trim(region, piece_start, piece_end)
         if trimmed is None:
             continue
         s, e = trimmed
-        if not any(ch.isalnum() for ch in region[s:e]) and sentences:
+        if not _has_word(region[s:e]) and sentences:
             sentences[-1] = (sentences[-1][0], e)
             continue
         sentences.append((s, e))
-    if sentences and not any(ch.isalnum() for ch in region[sentences[0][0]:sentences[0][1]]):
+    if sentences and not _has_word(region[sentences[0][0]:sentences[0][1]]):
         if len(sentences) > 1:
             sentences[1] = (sentences[0][0], sentences[1][1])
             sentences.pop(0)
-        elif not any(ch.isalnum() for ch in region):
+        elif not _has_word(region):
             return []
-    return [(start + s, start + e) for s, e in sentences]
+    return sentences
+
+
+def _has_word(text: str) -> bool:
+    return any(ch.isalnum() for ch in text)
 
 
 def _enclosures(region: str) -> list[tuple[int, int]]:
@@ -123,14 +137,6 @@ def _enclosures(region: str) -> list[tuple[int, int]]:
             if closer - opener <= MAX_ENCLOSED_CHARS:
                 found.append((opener, closer))
     return found
-
-
-def _trim(region: str, start: int, end: int) -> tuple[int, int] | None:
-    while start < end and region[start].isspace():
-        start += 1
-    while end > start and region[end - 1].isspace():
-        end -= 1
-    return (start, end) if start < end else None
 
 
 def _next_word_start(region: str, pos: int) -> int | None:

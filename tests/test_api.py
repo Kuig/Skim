@@ -4,11 +4,16 @@ import json
 import math
 import random
 import re
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from skim import logger
+from skim.analysis import prepare_analysis
 from skim.api import AnalysisCache, analyze, build_params, condense, expand, load_source, render_partial
 from skim.errors import BudgetTooSmallError, ParameterError, UnknownResultError
 from skim.models import BudgetSpec, SelectionParams
@@ -159,14 +164,13 @@ class MarkerTest(ApiTestCase):
         self.assertEqual(result.groups[-1].residual_max, 1.0)
 
     def test_group_ending_inside_a_list_keeps_the_visible_item_number(self) -> None:
-        from skim.api import _layout
         from skim.rendering import build_groups
         from support import analyze_text
 
         text = ("Intro sentence here.\n\n1. First step.\n2. Second step. More on two.\n3. Third step.\n"
                 "4. Fourth step.\n")
         analysis = analyze_text(text, client=FakeEmbeddingClient())
-        layout = _layout(analysis)
+        layout = analysis.layout()
         units = [analysis.document.unit_text(u.id) for u in analysis.document.units]
         self.assertEqual(units, ["Intro sentence here.", "First step.", "Second step.", "More on two.",
                                  "Third step.", "Fourth step."])
@@ -187,12 +191,11 @@ class MarkerTest(ApiTestCase):
         sentences = ["A one here.", "B two here.", "C three here.", "D four here.", "E five here.",
                      "item one", "item two", "item three", "code", "F six here."]
         explicit = {s: topic_vector(k % 8) for k, s in enumerate(sentences)}
-        from skim.api import _layout
         from skim.rendering import build_groups
         from support import analyze_text
 
         analysis = analyze_text(text, client=FakeEmbeddingClient(explicit=explicit))
-        layout = _layout(analysis)
+        layout = analysis.layout()
         kept = [True, False, True, False, True, True, False, False, False, True]
         groups = build_groups(layout, kept, [0.5] * 10)
         rendered = render(text, groups)
@@ -340,11 +343,70 @@ class EdgeCaseTest(ApiTestCase):
             path.write_text("# not a heading\n\nPlain words here. More words there.", encoding="utf-8")
             result = condense(path=path, settings=make_settings(), client=FakeEmbeddingClient(), store=self.store)
             self.assertEqual(result.report.input_format, "text")
-            with self.assertRaises(FileNotFoundError):
+            with self.assertRaises(ParameterError):
                 load_source(path=Path(tmp) / "missing.md")
+            (Path(tmp) / "latin.md").write_bytes("caff\u00e8".encode("latin-1"))
+            with self.assertRaises(ParameterError):
+                load_source(path=Path(tmp) / "latin.md")
+
+    def test_line_endings_and_byte_order_mark_are_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, raw in (("crlf.md", DOC.replace("\n", "\r\n")), ("bom.md", "\ufeff" + DOC)):
+                with self.subTest(file=name):
+                    path = Path(tmp) / name
+                    path.write_bytes(raw.encode("utf-8"))
+                    self.assertEqual(load_source(path=path)[0], raw)
+                    result = condense(path=path, settings=make_settings(), client=FakeEmbeddingClient(),
+                                      store=self.store, params=SelectionParams(budget=BudgetSpec(ratio=0.5)))
+                    self.assertEqual(result.render([g.id for g in result.groups]), raw)
+                    for unit in result.units:
+                        self.assertEqual(raw[unit.start:unit.end].strip(), raw[unit.start:unit.end])
+                    self.assertEqual(result.sections[1].title, "Overview")
+
+    def test_one_warning_per_fact(self) -> None:
+        # a document of headings only says once that it is unchanged; a single synthetic section
+        # of a document without headings is not worth a warning
+        headings = self.run_condense("# A\n\n## B\n\n### C\n")
+        self.assertEqual(headings.report.warnings, ["The document has no selectable units; it is returned unchanged."])
+        front = self.run_condense("---\ntitle: x\n---\n")
+        self.assertEqual(front.report.warnings, [])
+
+    def test_a_ready_analysis_fixes_the_document(self) -> None:
+        settings = make_settings()
+        analysis = prepare_analysis(DOC, settings, client=FakeEmbeddingClient())
+        for extra in ({"text": "Other text."}, {"path": "doc.md"}, {"language": "it"}, {"input_format": "text"},
+                      {"cache": AnalysisCache()}, {"client": FakeEmbeddingClient()}):
+            with self.subTest(extra=list(extra)):
+                with self.assertRaises(ParameterError) as caught:
+                    condense(analysis=analysis, settings=settings, store=self.store, **extra)
+                self.assertIn(next(iter(extra)), str(caught.exception))
+                with self.assertRaises(ParameterError):
+                    analyze(analysis=analysis, settings=settings, **extra)
+        self.assertEqual(condense(analysis=analysis, settings=settings, store=self.store).original, DOC)
+
+    def test_blank_query_is_no_query(self) -> None:
+        blank = self.run_condense(query="   ")
+        none = self.run_condense()
+        self.assertEqual((blank.report.query, blank.report.focus), (None, "section"))
+        self.assertEqual(blank.result_id, none.result_id)
+        self.assertEqual(self.run_condense(query="  vectors ").report.query, "vectors")
 
 
 class DeterminismTest(ApiTestCase):
+    def test_result_ids_differ_when_the_groups_differ(self) -> None:
+        # The id covers what expand returns: a language or segmentation change that moves the
+        # groups gives another id, so a stored result is never overwritten by a different one.
+        params = SelectionParams(budget=BudgetSpec(max_tokens=120))
+        english = self.run_condense(params=params, language="en")
+        italian = self.run_condense(params=params, language="it")
+        self.assertNotEqual([(g.start, g.end) for g in english.groups], [(g.start, g.end) for g in italian.groups])
+        self.assertNotEqual(english.result_id, italian.result_id)
+        self.assertEqual(self.store.expand(english.result_id, [2])[2], english.expand([2])[2])
+        references = make_settings(segmentation={"reference_headings": ["Details"]})
+        moved = condense(DOC, settings=references, client=FakeEmbeddingClient(), store=self.store, params=params,
+                         language="en")
+        self.assertNotEqual(moved.result_id, english.result_id)
+
     def test_identical_runs(self) -> None:
         params = SelectionParams(budget=BudgetSpec(ratio=0.5), lexical_weight=0.2)
         first = self.run_condense(params=params, query="vectors")
@@ -374,8 +436,8 @@ class DeterminismTest(ApiTestCase):
                     self.assertEqual(reference.text, other.text)
                     self.assertEqual([u.kept for u in reference.units], [u.kept for u in other.units])
                     for a, b in zip(reference.units, other.units):
-                        self.assertAlmostEqual(a.coverage, b.coverage, places=9)
-                        self.assertAlmostEqual(a.relevance, b.relevance, places=9)
+                        self.assertAlmostEqual(a.coverage_gain, b.coverage_gain, places=9)
+                        self.assertAlmostEqual(a.adherence, b.adherence, places=9)
                         self.assertAlmostEqual(a.combined, b.combined, places=9)
                         self.assertAlmostEqual(a.residual, b.residual, places=9)
                     self.assertAlmostEqual(reference.report.coverage, other.report.coverage, places=9)
@@ -412,6 +474,25 @@ class SeparationTest(ApiTestCase):
             condense(f"Text number {k}. More.", settings=make_settings(), client=FakeEmbeddingClient(),
                      cache=cache, store=self.store)
         self.assertEqual(len(cache), 2)
+
+    def test_cache_shared_by_threads_analyses_once(self) -> None:
+        client = FakeEmbeddingClient()
+        cache = AnalysisCache(max_entries=2)
+        settings = make_settings()
+        barrier = threading.Barrier(6)
+        found: list[object] = []
+
+        def call() -> None:
+            barrier.wait()
+            found.append(cache.get_or_create(DOC, settings, client=client))
+
+        threads = [threading.Thread(target=call) for _ in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len({id(a) for a in found}), 1)
+        self.assertEqual(client.call_count, 1)  # one batch of units, embedded once
 
 
 class ExpandTest(ApiTestCase):
@@ -466,13 +547,14 @@ class StoreTest(unittest.TestCase):
         doc = self.dir / "doc.md"
         doc.write_text(DOC, encoding="utf-8")
         settings = make_settings(state={"sidecar": True})
-        result = condense(path=doc, settings=settings, client=FakeEmbeddingClient(), store=ResultStore(),
-                          params=SelectionParams(budget=BudgetSpec(ratio=0.4)))
+        result = condense(path=doc, settings=settings, client=FakeEmbeddingClient(),
+                          store=ResultStore.from_settings(settings), params=SelectionParams(budget=BudgetSpec(ratio=0.4)))
         sidecar = sidecar_path_for(doc, result.result_id)
         self.assertTrue(sidecar.is_file())
         fresh = ResultStore()
         texts = fresh.expand(result.result_id, [1], path=doc)
-        self.assertEqual(texts[1], DOC[result.groups[0].start:result.groups[0].end])
+        original = doc.read_bytes().decode("utf-8")  # offsets point into the file's own text
+        self.assertEqual(texts[1], original[result.groups[0].start:result.groups[0].end])
         data = json.loads(sidecar.read_text(encoding="utf-8"))
         data["future_key"] = 1
         data["groups"][0]["future_field"] = 2
@@ -483,6 +565,65 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(UnknownResultError):
             ResultStore().get("0123456789abcdef", path=doc)
 
+    def test_a_store_without_sidecars_writes_none(self) -> None:
+        doc = self.dir / "doc.md"
+        doc.write_bytes(DOC.encode("utf-8"))
+        condense(path=doc, settings=make_settings(state={"sidecar": True}), client=FakeEmbeddingClient(),
+                 store=ResultStore(), params=SelectionParams(budget=BudgetSpec(ratio=0.4)))
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["doc.md"])
+
+    def test_unreadable_sidecar_is_an_unknown_result(self) -> None:
+        doc = self.dir / "doc.md"
+        result_id = "0123456789abcdef"
+        for content in ("{oops", "[1, 2]", json.dumps({"result_id": result_id, "text": "x", "groups": [{"id": 1}]})):
+            with self.subTest(content=content):
+                sidecar_path_for(doc, result_id).write_text(content, encoding="utf-8")
+                with self.assertRaises(UnknownResultError):
+                    ResultStore().get(result_id, path=doc)
+
+    def test_unwritable_sidecar_only_warns(self) -> None:
+        store = ResultStore(sidecar=True)
+        missing_dir = self.dir / "gone" / "doc.md"
+        with mock.patch("skim.store.log_warning") as warn:
+            store.put(StoredResult("0123456789abcdef", "text", [], str(missing_dir)))
+        warn.assert_called_once()
+        self.assertEqual(store.get("0123456789abcdef").text, "text")
+
+    def test_concurrent_use(self) -> None:
+        store = ResultStore(max_results=2)
+        errors: list[BaseException] = []
+        stop = threading.Event()
+
+        def writer(offset: int) -> None:
+            k = offset
+            while not stop.is_set():
+                store.put(StoredResult(f"{k % 5:016x}", "t"))
+                k += 1
+
+        def reader() -> None:
+            while not stop.is_set():
+                try:
+                    store.get(f"{3:016x}")
+                except UnknownResultError:
+                    pass
+                except BaseException as exc:  # noqa: BLE001 - any other error is the failure
+                    errors.append(exc)
+
+        previous = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        threads = [threading.Thread(target=writer, args=(k,)) for k in range(2)]
+        threads += [threading.Thread(target=reader) for _ in range(2)]
+        try:
+            for thread in threads:
+                thread.start()
+            time.sleep(0.5)
+        finally:
+            stop.set()
+            for thread in threads:
+                thread.join()
+            sys.setswitchinterval(previous)
+        self.assertEqual(errors, [])
+
 
 class AnalyzeTest(ApiTestCase):
     def test_scores_without_cuts(self) -> None:
@@ -492,7 +633,17 @@ class AnalyzeTest(ApiTestCase):
         self.assertEqual(analysis_result.groups, [])
         self.assertEqual(analysis_result.report.budget_mode, "none")
         self.assertEqual(analysis_result.report.result_tokens, analysis_result.report.original_tokens)
+        # the report shows the budget that was applied: none
+        self.assertEqual((analysis_result.report.params.budget, analysis_result.report.budget_length),
+                         (BudgetSpec(), None))
         json.loads(analysis_result.to_json())
+
+    def test_the_settings_budget_does_not_make_a_selection(self) -> None:
+        settings = make_settings(selection={"budget": {"ratio": 0.4}})
+        self.assertFalse(analyze(DOC, settings=settings, client=FakeEmbeddingClient()).has_selection)
+        chosen = analyze(DOC, settings=settings, client=FakeEmbeddingClient(), params=build_params(settings, length="short"))
+        self.assertTrue(chosen.has_selection)
+        self.assertEqual(chosen.report.budget_length, "short")
 
     def test_consistent_with_condense(self) -> None:
         for name in backends():
@@ -502,14 +653,15 @@ class AnalyzeTest(ApiTestCase):
                     settings = make_settings(name)
                     condensed = condense(DOC, settings=settings, client=FakeEmbeddingClient(), params=params,
                                          store=self.store, query="similarity")
-                    plain = analyze(DOC, settings=settings, client=FakeEmbeddingClient(), params=params,
+                    plain = analyze(DOC, settings=settings, client=FakeEmbeddingClient(), params=SelectionParams(),
                                     query="similarity")
                     hypothetical = analyze(DOC, settings=settings, client=FakeEmbeddingClient(), params=params,
-                                           query="similarity", budget=budget)
+                                           query="similarity")
+                    self.assertFalse(plain.has_selection)
                     self.assertTrue(hypothetical.has_selection)
                     for c, p, h in zip(condensed.units, plain.units, hypothetical.units):
-                        self.assertEqual((c.coverage, c.relevance, c.combined, c.rank),
-                                         (p.coverage, p.relevance, p.combined, p.rank))
+                        self.assertEqual((c.coverage_gain, c.adherence, c.combined, c.rank),
+                                         (p.coverage_gain, p.adherence, p.combined, p.rank))
                         self.assertEqual((c.kept, c.residual, c.covered_by, c.group_id),
                                          (h.kept, h.residual, h.covered_by, h.group_id))
                     self.assertEqual(condensed.groups, hypothetical.groups)
@@ -562,16 +714,24 @@ class BuildParamsTest(unittest.TestCase):
         self.assertEqual(params.atomic_policies["table"], "drop")
         self.assertEqual(settings.selection.atomic_policies.get("table"), "select")
         self.assertEqual(build_params(settings, lexical_weight=0.2).lexical_weight, 0.2)
-        self.assertEqual(build_params(settings).budget, BudgetSpec(length="medium"))
-        self.assertEqual(build_params().budget, BudgetSpec(length="medium"))
+        # no budget given: empty, so condense applies the settings' budget and analyze selects nothing
+        self.assertEqual(build_params(settings).budget, BudgetSpec())
+        self.assertEqual(settings.requested_budget(build_params(settings).budget), BudgetSpec(length="medium"))
         self.assertEqual(build_params(settings, length="short").budget, BudgetSpec(length="short"))
+
+    def test_defaults_come_from_the_config_file(self) -> None:
+        # like condense, build_params without settings reads config.json
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "config.json").write_text(json.dumps({"selection": {"lexical_weight": 0.15}}), encoding="utf-8")
+            with mock.patch("skim.settings._PROJECT_ROOT", Path(tmp)), mock.patch("pathlib.Path.cwd", return_value=Path(tmp)):
+                self.assertEqual(build_params().lexical_weight, 0.15)
 
     def test_the_model_resolves_the_preset(self) -> None:
         gemma = make_settings(embedding={"model": "embeddinggemma-2:270m"})
-        self.assertEqual(build_params(gemma), build_params())
+        self.assertEqual(build_params(gemma), build_params(make_settings()))
         pinned = make_settings(embedding={"model": "embeddinggemma-2:270m"},
                                selection={"lexical_weight": 0.0, "budget": {"ratio": 0.4}})
-        self.assertEqual((build_params(pinned).budget, build_params(pinned).lexical_weight),
+        self.assertEqual((pinned.requested_budget(build_params(pinned).budget), build_params(pinned).lexical_weight),
                          (BudgetSpec(ratio=0.4), 0.0))
         logger.set_backend("silent")
         self.addCleanup(logger.set_backend, "console")

@@ -85,7 +85,7 @@ class TextThemesTest(unittest.TestCase):
             with self.subTest(implementation=name):
                 analysis, _client = self._analysis(name)
                 scores = compute_scores(analysis, SelectionParams(), None)
-                self.assertEqual(scores.theme_mode, "section")
+                self.assertEqual(scores.focus, "section")
                 sections, _document = analysis.text_themes()
                 for unit in scores.universe:
                     vector = sections[analysis.real_section_of(unit)]

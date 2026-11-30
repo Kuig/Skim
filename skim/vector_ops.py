@@ -21,6 +21,7 @@ Similarities used for coverage are cosines clipped to ``[0, 1]``
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 from skim.errors import BackendUnavailableError, ConfigurationError
@@ -33,6 +34,7 @@ __all__ = [
     "NumpyBackend",
     "get_backend",
     "numpy_available",
+    "weighted_direction",
 ]
 
 DECISION_DIGITS = 9
@@ -89,10 +91,6 @@ class VectorBackend(Protocol):
         """Entry ``(i, j)`` of a similarity block."""
         ...
 
-    def block_column(self, block: Any, j: int) -> list[float]:
-        """Column ``j`` of a similarity block."""
-        ...
-
     def cosines(self, matrix: Any, ids: list[int], vector: list[float]) -> list[float]:
         """Raw (unclipped) cosines between rows ``ids`` and a unit vector."""
         ...
@@ -117,8 +115,32 @@ class VectorBackend(Protocol):
         ...
 
 
-def _norm(vector: list[float]) -> float:
+def _norm(vector: Sequence[float]) -> float:
     return math.sqrt(sum(x * x for x in vector))
+
+
+def weighted_direction(
+    vectors: Sequence[Sequence[float]], weights: Sequence[float], *, normalize_each: bool = False,
+) -> list[float]:
+    """Unit-length direction of the weighted sum of ``vectors``.
+
+    Computed in pure Python whatever the backend, so both backends get the
+    same vector. With ``normalize_each`` every vector is scaled to unit length
+    before the sum (a zero vector stays zero). A zero sum gives a zero vector.
+
+    Raises:
+        ValueError: No vectors.
+    """
+    if not vectors:
+        raise ValueError("Cannot compute the direction of no vectors.")
+    dims = len(vectors[0])
+    total = [0.0] * dims
+    for vector, weight in zip(vectors, weights):
+        scale = weight / (_norm(vector) or 1.0) if normalize_each else weight
+        for k in range(dims):
+            total[k] += scale * vector[k]
+    norm = _norm(total) or 1.0
+    return [x / norm for x in total]
 
 
 class PythonBackend:
@@ -154,9 +176,6 @@ class PythonBackend:
 
     def block_value(self, block: list[list[float]], i: int, j: int) -> float:
         return block[i][j]
-
-    def block_column(self, block: list[list[float]], j: int) -> list[float]:
-        return [row[j] for row in block]
 
     def cosines(self, matrix: list[list[float]], ids: list[int], vector: list[float]) -> list[float]:
         return [sum(x * y for x, y in zip(matrix[i], vector)) for i in ids]
@@ -277,9 +296,6 @@ class NumpyBackend:
 
     def block_value(self, block: Any, i: int, j: int) -> float:
         return float(block[i, j])
-
-    def block_column(self, block: Any, j: int) -> list[float]:
-        return block[:, j].tolist()
 
     def cosines(self, matrix: Any, ids: list[int], vector: list[float]) -> list[float]:
         np = self.np

@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import re
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 from skim import logger, subunits
-from skim.layout import Layout, choose_marker_style
 from skim.models import BudgetSpec, SelectionParams
 from skim.selection import coverage_fraction, full_order, residuals, select
 
@@ -47,9 +47,8 @@ def run(text: str, name: str, chunk: int, budget: BudgetSpec, params: SelectionP
     analysis = analysis_with(text, name, chunk)
     params = params or SelectionParams(lexical_weight=0.0)
     scores = scores_for(analysis, params, None, UNIFORM)
-    real = [analysis.real_section_of(i) for i in range(len(analysis.document.units))]
-    layout = Layout(analysis.document, analysis.estimator, real, choose_marker_style(text))
-    return analysis, scores, layout, select(analysis, scores, params, layout, budget)
+    layout = analysis.layout()
+    return analysis, scores, layout, select(analysis, scores, replace(params, budget=budget), layout)
 
 
 class AnalysisStructureTest(unittest.TestCase):

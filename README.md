@@ -81,7 +81,7 @@ skim condense report.md --plain-markers > report.plain.md
 skim analyze report.md --query "risks" > scores.json
 ```
 
-`--length` is `short`, `medium` (the default) or `long`: about 40, 55 and 70% of a typical document, or 20, 30 and 40% with `--query`. Without a query the exact length adapts to the document, since each preset is a coverage target calibrated for the embedding model. With a query the selection concentrates on the passages about it. `--max-tokens` is a hard ceiling in estimated tokens (markers and headings included) instead of a preset. `--plain-markers` shows each cut as a plain `[...]`, without group id and size. The "advanced" flags set the budget directly (`--ratio`, a ceiling as a fraction of the original; `--min-coverage`, the shortest text reaching that weighted coverage) or the lexical bonus (`--lexical-weight`); at most one budget may be given. Other flags: `--policy KIND=POLICY`, `--language`, `--input-format`; `--set KEY=VALUE` overrides any setting (`--set embedding.batch_size=16`). The condensed text goes to standard output (log lines go to standard error) unless `--output` is given. `skim condense --help` lists everything.
+`--length` is `short`, `medium` (the default) or `long`: about 40, 55 and 70% of a typical document, or 20, 30 and 40% with `--query`. Without a query the exact length adapts to the document, since each preset is a coverage target calibrated for the embedding model. With a query the selection concentrates on the passages about it. `--max-tokens` is a hard ceiling in estimated tokens (markers and headings included) instead of a preset. `--plain-markers` shows each cut as a plain `[...]`, without group id and size (not with `--json`, whose text keeps the numbered markers). The "advanced" flags set the budget directly (`--ratio`, a ceiling as a fraction of the original; `--min-coverage`, the shortest text reaching that weighted coverage) or the lexical bonus (`--lexical-weight`); at most one budget may be given. Other flags: `--policy KIND=POLICY`, `--language`, `--input-format`; `--set KEY=VALUE` overrides any setting (`--set embedding.batch_size=16`). The condensed text goes to standard output (log lines go to standard error) unless `--output` is given; it is written as UTF-8 with the input's own line endings, and `-` reads UTF-8 from standard input. `skim condense --help` lists everything.
 
 The CLI has no `expand` command: each call is a separate process. Use `--structured-output result.json`, whose groups carry the offsets of the hidden text, or the MCP server or GUI, which keep results in memory.
 
@@ -118,21 +118,23 @@ worst = max(result.groups, key=lambda g: g.residual_max)
 print(expand(result.result_id, [worst.id])[worst.id])
 ```
 
-To try many parameter sets on one document, embed it once with `prepare_analysis()` (or an `AnalysisCache`) and pass `analysis=` to `condense()` / `analyze()`.
+To try many parameter sets on one document, embed it once with `prepare_analysis()` (or an `AnalysisCache`) and pass `analysis=` to `condense()` / `analyze()`. A result renders and expands itself too: `result.render([worst.id])`, `result.render(plain=True)`, `result.expand([worst.id])`.
 
 #### API Reference
 
-- `condense(text=None, *, path=None, query=None, params=None, settings=None, language=None, input_format=None, analysis=None, cache=None, store=None, client=None) -> SkimResult`: condense a document; give `text`, `path` or a ready `analysis`.
-  - `query`: optional; with a query the selection concentrates on it and a length preset becomes a ceiling.
-  - `params`: `SelectionParams` (`budget`, lexical weight, atomic policies); defaults come from the settings.
+- `condense(text=None, *, path=None, query=None, params=None, settings=None, language=None, input_format=None, analysis=None, cache=None, store=None, client=None) -> SkimResult`: condense a document; give exactly one of `text`, `path` and a ready `analysis` (with `analysis`, `language`, `input_format`, `cache` and `client` must not be given either). A file is read as UTF-8 exactly as it is, so offsets point into it.
+  - `query`: optional; with a query the selection concentrates on it and a length preset becomes a ceiling. A blank query counts as none.
+  - `params`: `SelectionParams` (`budget`, lexical weight, atomic policies); defaults come from the settings. An empty budget means the settings' budget, else `medium`.
   - `settings`: `SkimSettings`; defaults to `SkimSettings.load()`.
-  - `store`: `ResultStore` keeping results for `expand`; defaults to a process-wide store.
-- `analyze(text=None, *, path=None, query=None, params=None, budget=None, ...) -> AnalyzeResult`: per-unit scores without condensing; with `budget`, also the hypothetical selection.
+  - `store`: `ResultStore` keeping results for `expand`; defaults to a process-wide store built from the settings' `state` section.
+- `SkimResult`: `text`, `units`, `groups`, `sections`, `report`, `result_id`; `render(expanded=(), plain=False)` and `expand(group_ids)` work from the original text it carries (left out of `to_json()`). Each unit record has `kept`, `group_id`, `weight`, `adherence` (to the topic), `coverage_gain` (when picked in the greedy order), `combined`, `rank`, `residual` and `covered_by`; the report has the figures, the budget applied and the `focus` (`section` or `query`).
+- `analyze(text=None, *, path=None, query=None, params=None, ...) -> AnalyzeResult`: per-unit scores without condensing; when `params` has a budget, also the hypothetical selection (the settings' budget is not applied).
+- `ResultStore(max_results=64, sidecar=False)` or `ResultStore.from_settings(settings)`: keeps results for `expand`, in memory and, with `sidecar=True`, next to the input document. Safe to share between threads, like `AnalysisCache`.
 - `expand(result_id, group_ids, *, store=None, path=None) -> dict[int, str]`: original text of cut groups.
 - `render_partial(result_id, expanded, *, store=None, path=None, plain=False) -> str`: the result with some groups expanded; `plain=True` shows a plain `[...]` instead of the other markers.
 - `prepare_analysis(text, settings, *, input_format=None, language=None, source_path=None, client=None) -> AnalysisData`: the embedding phase alone, reusable across selections.
-- `build_params(settings=None, *, length=None, ratio=None, max_tokens=None, min_coverage=None, lexical_weight=None, atomic_policies=None) -> SelectionParams`: defaults from the settings with individual values replaced.
-- Errors: `ParameterError` (bad or contradictory parameters), `BudgetTooSmallError` (ceiling below headings, kept blocks and markers; carries `min_tokens`), `EmbeddingContextError`, `UnknownResultError`, `ConfigurationError`; all subclass `SkimError`.
+- `build_params(settings=None, *, length=None, ratio=None, max_tokens=None, min_coverage=None, lexical_weight=None, atomic_policies=None) -> SelectionParams`: defaults from the settings (`SkimSettings.load()` when none are given) with individual values replaced; the budget is the one given here, else empty.
+- Errors: `ParameterError` (bad or contradictory parameters, an input file that is missing or not UTF-8), `BudgetTooSmallError` (ceiling below headings, kept blocks and markers; carries `min_tokens`), `EmbeddingContextError`, `EmbeddingProviderError` (the embedding provider failed: server down, unknown model, timeout), `UnknownResultError`, `ConfigurationError`; all subclass `SkimError`.
 
 ### GUI
 
@@ -140,7 +142,7 @@ To try many parameter sets on one document, embed it once with `prepare_analysis
 skim gui report.md
 ```
 
-The sidebar holds the document (path or file picker, list splitting, embedding model from those the provider offers, CPU or GPU device, "Analyse" button), the query, the length (a preset, whose meaning for the chosen model is shown below it, or a custom budget), more parameters (lexical weight, block policies) and "Save settings", which writes everything but the query to the settings file in use. The main area shows the report, the document, the selected units and "Save output", which downloads the condensed text as shown, with numbered markers or plain `[...]`. The heatmap colours each unit by coverage, adherence, combined score or residual (optionally weighted by topic weight); the condensed view replaces cut groups with markers that expand on click. Click two units to see their similarity; click a cut unit to see which kept unit covers it. Only "Analyse" computes embeddings: every other control reruns the selection instantly. The "?" icon of each control explains what it does to the selection.
+The sidebar holds the document (path or file picker, list splitting, embedding model from those the provider offers, CPU or GPU device, "Analyse" button), the query, the length (a preset, whose meaning for the analysed model, or the chosen one before any analysis, is shown below it, or a custom budget), more parameters (lexical weight, block policies) and "Save settings", which writes everything but the query to the settings file in use. The main area shows the report, the document, the selected units and "Save output", which downloads the condensed text as shown, with numbered markers or plain `[...]`. The heatmap colours each unit by coverage, adherence, combined score or residual (optionally weighted by topic weight); the condensed view replaces cut groups with markers that expand on click. Click two units to see their similarity; click a cut unit to see which kept unit covers it. Only "Analyse" computes embeddings: every other control reruns the selection instantly. Results stay in the session; the GUI never saves them next to the document. A provider failure (Ollama not running, an unknown model) is shown in an error box. The "?" icon of each control explains what it does to the selection.
 
 ### Windows Context Menu Integration
 

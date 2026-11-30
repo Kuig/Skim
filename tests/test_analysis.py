@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,13 +16,14 @@ from skim.segmentation import gap_depths
 from skim.settings import SkimSettings
 from skim.vector_ops import NumpyBackend, PythonBackend, get_backend, numpy_available
 import skim.vector_ops as vector_ops
-import skim.settings as settings_module
+import skim.embedding as embedding_module
 
 from fake_embedder import FakeEmbeddingClient
 from support import analyze_text, backends, make_settings, topic_vector
 
-GEMMA_DOC = "title: none | text: "
-GEMMA_QUERY = "task: search result | query: "
+_GEMMA = SkimSettings().embedding.models["embeddinggemma"]
+GEMMA_DOC = _GEMMA.document_prefix
+GEMMA_QUERY = _GEMMA.query_prefix
 
 
 class BackendTest(unittest.TestCase):
@@ -41,7 +44,6 @@ class BackendTest(unittest.TestCase):
             results.append({
                 "row": backend.row(matrix, 0),
                 "sims": sims,
-                "column": backend.block_column(block, 1),
                 "cosines": backend.cosines(matrix, [0, 2], backend.normalize([1.0, 0.0, 0.0])),
                 "pair": backend.pair_cosine(matrix, 0, 4),
                 "centroid": backend.centroid(matrix, [0, 1]),
@@ -77,6 +79,15 @@ class BackendTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 backend.centroid(backend.normalize_rows([[1.0]]), [])
 
+    def test_weighted_direction(self) -> None:
+        self.assertEqual(vector_ops.weighted_direction([[3.0, 0.0], [0.0, 2.0]], [1.0, 2.0]), [0.6, 0.8])
+        # each vector scaled to unit length first: the weights alone decide
+        self.assertEqual(vector_ops.weighted_direction([[3.0, 0.0], [0.0, 1.0]], [3.0, 4.0], normalize_each=True),
+                         [0.6, 0.8])
+        self.assertEqual(vector_ops.weighted_direction([[0.0, 0.0]], [1.0], normalize_each=True), [0.0, 0.0])
+        with self.assertRaises(ValueError):
+            vector_ops.weighted_direction([], [])
+
     def test_backend_selection(self) -> None:
         self.assertEqual(get_backend("python").name, "python")
         self.assertEqual(get_backend("auto").name, "numpy" if numpy_available() else "python")
@@ -110,7 +121,7 @@ class AnalysisTest(unittest.TestCase):
 
     def setUp(self) -> None:
         logger.set_backend("silent")
-        settings_module._applied = None
+        embedding_module._applied = None
 
     def tearDown(self) -> None:
         logger.set_backend("console")
@@ -137,11 +148,37 @@ class AnalysisTest(unittest.TestCase):
         first = analysis.query_vector("cats")
         self.assertEqual(client.call_count, calls + 1)
         self.assertEqual(client.calls[-1][1], [GEMMA_QUERY + "cats"])
-        self.assertEqual(analysis.query_vector(" cats "), first)
+        self.assertEqual(analysis.query_vector("cats"), first)
         self.assertEqual(client.call_count, calls + 1)
         analysis.query_vector("dogs")
         self.assertEqual(client.call_count, calls + 2)
         self.assertAlmostEqual(math.sqrt(sum(x * x for x in first)), 1.0)
+
+    def test_lazy_values_are_computed_once_across_threads(self) -> None:
+        client = FakeEmbeddingClient()
+        analysis = prepare_analysis(self.TEXT, make_settings(), client=client)
+        data = {f.name: getattr(analysis, f.name) for f in dataclasses.fields(analysis) if f.name != "_cache"}
+        warnings = list(analysis.warnings)
+        calls = client.call_count
+        barrier = threading.Barrier(8)
+
+        def use() -> None:
+            barrier.wait()
+            analysis.query_vector("cats")
+            analysis.text_themes()
+            analysis.layout()
+
+        threads = [threading.Thread(target=use) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(client.call_count, calls + 2)  # one query, one batch of passages
+        self.assertIs(analysis.layout(), analysis.layout())
+        # the data fields never change after the analysis
+        for name, value in data.items():
+            self.assertIs(getattr(analysis, name), value, name)
+        self.assertEqual(analysis.warnings, warnings)
 
     def test_properties_and_unknown_model_warning(self) -> None:
         analysis = analyze_text(self.TEXT, settings=make_settings(embedding={"model": "mystery"}))

@@ -1,25 +1,35 @@
 """Retention of results so that their cut groups can be expanded later.
 
 Results live in memory for the life of the process (the MCP server or a GUI
-session), the oldest dropped first beyond ``state.max_results``. Optionally a
-result is also saved next to its input document as
+session), the oldest dropped first beyond ``max_results``. A store built with
+``sidecar=True`` also saves each result next to its input document as
 ``<name>.skim-<result_id>.json``, holding the original text and the groups,
 so it survives a restart; it is found again when the document path is given
-with the result id.
+with the result id. A sidecar that cannot be written only costs a warning, and
+one that cannot be read counts as an unknown result.
+
+A store may be used by several threads at once (the MCP server runs tool
+calls concurrently): every access to the results in memory holds a lock.
 """
 from __future__ import annotations
 
 import json
 import re
+import threading
 from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from skim.errors import UnknownResultError
 from skim.logger import log_save, log_warning
 from skim.models import CutGroup
 from skim.rendering import group_text, render
+from skim.serialization import known_fields, sidecar_path
+
+if TYPE_CHECKING:
+    from skim.settings import SkimSettings
 
 __all__ = ["StoredResult", "ResultStore", "sidecar_path_for"]
 
@@ -28,8 +38,7 @@ _RESULT_ID_RE = re.compile(r"^[0-9a-f]{8,64}$")
 
 def sidecar_path_for(document: str | Path, result_id: str) -> Path:
     """Sidecar file of a result: ``<name>.skim-<result_id>.json`` next to the document."""
-    path = Path(document)
-    return path.with_name(f"{path.name}.skim-{result_id}.json")
+    return sidecar_path(document, result_id)
 
 
 @dataclass
@@ -69,17 +78,21 @@ class StoredResult:
 
         Returns:
             The stored result.
+
+        Raises:
+            UnknownResultError: The file cannot be read or does not hold a result.
         """
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
-        unknown = sorted(set(data) - set(known))
-        if unknown:
-            log_warning(f"Ignoring unknown keys in {path}: {', '.join(unknown)}")
-        group_fields = CutGroup.__dataclass_fields__
-        known["groups"] = [CutGroup(**{k: v for k, v in g.items() if k in group_fields})
-                           for g in known.get("groups", [])]
-        return cls(**known)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict):
+                raise TypeError("not a JSON object")
+            known = known_fields(cls, data, str(path))
+            known["groups"] = [CutGroup(**known_fields(CutGroup, g, str(path))) for g in known.get("groups", [])]
+            return cls(**known)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            raise UnknownResultError(f"The saved result {path} cannot be read ({exc}); run the condensation "
+                                     "again.") from exc
 
     def save(self, path: str | Path) -> None:
         """Write the result sidecar.
@@ -96,40 +109,60 @@ class ResultStore:
 
     Args:
         max_results: Results kept in memory; the oldest go first.
+        sidecar: Also save each result next to its input document.
     """
 
-    def __init__(self, max_results: int = 64) -> None:
+    def __init__(self, max_results: int = 64, sidecar: bool = False) -> None:
         self.max_results = max_results
+        self.sidecar = sidecar
         self._results: OrderedDict[str, StoredResult] = OrderedDict()
+        self._lock = threading.Lock()
+
+    @classmethod
+    def from_settings(cls, settings: SkimSettings) -> ResultStore:
+        """A store with the settings' ``state`` section: its size and whether results are saved."""
+        return cls(settings.state.max_results, settings.state.sidecar)
 
     def __len__(self) -> int:
-        return len(self._results)
+        with self._lock:
+            return len(self._results)
 
-    def put(self, result: StoredResult, sidecar: bool = False) -> None:
-        """Keep a result, and save its sidecar when asked and a source path is known."""
-        self._results[result.result_id] = result
-        self._results.move_to_end(result.result_id)
-        while len(self._results) > self.max_results:
-            self._results.popitem(last=False)
-        if sidecar and result.source_path:
+    def put(self, result: StoredResult) -> None:
+        """Keep a result, and save its sidecar when the store saves them and a source path is known."""
+        self._keep(result)
+        if self.sidecar and result.source_path:
             path = sidecar_path_for(result.source_path, result.result_id)
-            result.save(path)
+            try:
+                result.save(path)
+            except OSError as exc:
+                log_warning(f"Result {result.result_id} could not be saved to {path}: {exc}")
+                return
             log_save(f"Result {result.result_id} saved to {path}")
+
+    def _keep(self, result: StoredResult) -> None:
+        with self._lock:
+            self._results[result.result_id] = result
+            self._results.move_to_end(result.result_id)
+            while len(self._results) > self.max_results:
+                self._results.popitem(last=False)
 
     def get(self, result_id: str, path: str | Path | None = None) -> StoredResult:
         """Find a result in memory, or in the sidecar next to ``path``.
 
         Raises:
-            UnknownResultError: The id is unknown or expired.
+            UnknownResultError: The id is unknown or expired, or its sidecar
+                cannot be read.
         """
-        if result_id in self._results:
-            self._results.move_to_end(result_id)
-            return self._results[result_id]
+        with self._lock:
+            stored = self._results.get(result_id)
+            if stored is not None:
+                self._results.move_to_end(result_id)
+                return stored
         if path is not None and _RESULT_ID_RE.match(result_id):
             sidecar = sidecar_path_for(path, result_id)
             if sidecar.is_file():
                 stored = StoredResult.load(sidecar)
-                self.put(stored)
+                self._keep(stored)
                 return stored
         raise UnknownResultError(
             f"Unknown or expired result id '{result_id}'. Run the condensation again to get a "

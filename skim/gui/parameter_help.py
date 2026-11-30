@@ -5,9 +5,17 @@ The keys are the widget keys used in ``app.py``.
 """
 from __future__ import annotations
 
-from skim.models import REFERENCES_POLICY_KEY
+from skim.models import LENGTHS, REFERENCES_POLICY_KEY
+from skim.settings import QUERY_LENGTH_RATIOS, TYPICAL_LENGTH_SHARES
 
 __all__ = ["HELP", "policy_help"]
+
+
+def _shares(values: dict[str, float]) -> str:
+    """``"40, 55 and 70%"`` for the presets' fractions."""
+    numbers = [str(round(values[name] * 100)) for name in LENGTHS]
+    return f"{', '.join(numbers[:-1])} and {numbers[-1]}%"
+
 
 HELP: dict[str, str] = {
     # Document
@@ -43,8 +51,9 @@ HELP: dict[str, str] = {
     "apply_query": "Uses the query typed above; an empty query removes it.",
     "length": (
         "How much to keep.\n\n"
-        "- **short**, **medium**, **long**: about 40, 55 and 70% of a typical document without a query, "
-        "and 20, 30 and 40% with one. Without a query the exact length adapts to the document: the "
+        f"- **short**, **medium**, **long**: about {_shares(TYPICAL_LENGTH_SHARES)} of a typical document "
+        f"without a query, and {_shares(QUERY_LENGTH_RATIOS)} with one. Without a query the exact length "
+        "adapts to the document: the "
         "preset is a coverage target calibrated for the embedding model, so a repetitive text "
         "shrinks more than a dense one. The line below shows what the preset means for this model.\n"
         "- **custom**: set the budget yourself."
@@ -95,7 +104,7 @@ HELP: dict[str, str] = {
     "heatmap_on": "Colours each unit by the score chosen in the heatmap mode.",
     "heatmap_mode": (
         "- **coverage**: how much the unit adds to the weighted coverage when picked.\n"
-        "- **relevance**: adherence to the topic.\n"
+        "- **adherence**: closeness to the topic (the unit's section, or the query).\n"
         "- **combined**: how early the selection picks it.\n"
         "- **residual**: how poorly the kept text represents a cut unit; kept text stays neutral."
     ),

@@ -40,32 +40,38 @@ bibliography commands (``\\printbibliography``...), are flagged
 ``reference``; the selection gives them the ``references`` policy.
 
 **Link lists** are reference material too: a list, a table or a prose
-paragraph with at least :data:`MIN_LINKS` links whose anchors make up at least
-:data:`LINK_SHARE` of its visible letters and digits (site navigation,
-navboxes, "related posts", tag lines). Lists of plain terms and lists of links
-with a description are not link lists. Quotes, footnotes and HTML blocks are
-not tested.
+paragraph that :func:`skim.markdown_text.is_link_list` recognises (site
+navigation, navboxes, "related posts", tag lines). Lists of plain terms and
+lists of links with a description are not link lists. Quotes, footnotes and
+HTML blocks are not tested.
 
 Units are found on a working copy of the text in which list bullets and quote
 prefixes are blanked out with spaces of the same length, so offsets in the
-working copy and in the original coincide.
+working copy and in the original coincide. A byte order mark at the start of
+the text is glue. What each unit is embedded from is decided by
+:func:`skim.markdown_text.build_embed_text`.
 """
 from __future__ import annotations
 
 import re
-import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from skim.language import LanguageResources
+from skim.markdown_text import (
+    FENCE_RE,
+    TABLE_DELIM_RE,
+    build_embed_text,
+    is_indented,
+    is_link_list,
+    normalise_heading,
+    trim,
+)
 from skim.models import Paragraph, ParsedDocument, Section, Span, Unit
 from skim.sentences import split_sentences
 from skim.tokens import TokenEstimator
 
-__all__ = [
-    "parse_document", "build_embed_text", "normalise_heading", "is_link_list", "link_profile",
-    "INPUT_FORMATS", "REFERENCE_HEADINGS", "LINK_SHARE", "MIN_LINKS",
-]
+__all__ = ["parse_document", "INPUT_FORMATS", "REFERENCE_HEADINGS", "BOM"]
 
 INPUT_FORMATS: tuple[str, ...] = ("markdown", "text")
 
@@ -92,12 +98,10 @@ REFERENCE_HEADINGS: tuple[str, ...] = (
 _LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+$")
 _ATX_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 _SETEXT_RE = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
-_FENCE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
 _HR_RE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
 _BULLET_RE = re.compile(r"^(\s*)([-*+]|\d{1,9}[.)])([ \t]+|$)")
 _QUOTE_RE = re.compile(r"^ {0,3}>")
 _QUOTE_PREFIX_RE = re.compile(r"^(?: {0,3}>[ \t]?)+")
-_TABLE_DELIM_RE = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
 _REF_DEF_RE = re.compile(r"^ {0,3}\[(?!\^)[^\]]+\]:\s*\S+")
 _HTML_TAGS = (
     "address|article|aside|blockquote|body|caption|center|col|colgroup|dd|details|dialog|div|dl|dt|"
@@ -119,25 +123,8 @@ _BIB_END_RE = re.compile(r"\\{1,2}end\{thebibliography\}")
 _BIB_COMMAND_RE = re.compile(
     r"^\s*\\{1,2}(?:printbibliography|bibliography|addbibresource|bibliographystyle|nocite)\b[^\n]*$"
 )
-_ALERT_RE = re.compile(r"^\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*", re.IGNORECASE)
-_ESCAPE_RE = re.compile(r"\\([^\w\s])")
-_NUMBERING_RE = re.compile(r"^(?:\d+(?:\.\d+)*[.)]?|(?:[ivxlcdm]+|[a-z])[.)])\s+")
-
-_INLINE_IMAGE_RE = re.compile(r"!\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])")
-_INLINE_LINK_RE = re.compile(r"\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])")
-_FOOTNOTE_REF_RE = re.compile(r"\[\^[^\]]+\]")
-_HTML_TAG_RE = re.compile(r"<[^>\n]+>")
-_EMPHASIS_RE = re.compile(r"(\*{1,3}|~~|(?<!\w)_{1,3}|_{1,3}(?!\w))")
-_BACKTICK_RE = re.compile(r"`+")
-_WS_RE = re.compile(r"\s+")
-_LINK_ANCHOR_RE = re.compile(r"(?<![\\!])\[((?:\\.|[^\]\\])*)\](?:\([^)]*\)|\[[^\]]*\])")
-_BARE_URL_RE = re.compile(r"<(https?://[^>\s]+)>|(https?://[^\s<>()\[\]]+)")
-_LETTER_RE = re.compile(r"[^\W_]")
-
-MIN_LINKS = 3
-"""Fewest links that make a block a link list."""
-LINK_SHARE = 0.7
-"""Smallest share of a link list's visible letters and digits that are link anchors."""
+BOM = "﻿"
+"""A byte order mark: at the start of the text it is glue, so it never hides the first block."""
 
 
 @dataclass
@@ -192,9 +179,13 @@ def parse_document(
     """
     if input_format not in INPUT_FORMATS:
         raise ValueError(f"Unknown input format '{input_format}', expected one of {INPUT_FORMATS}.")
+    origin = len(BOM) if text.startswith(BOM) else 0
     lines = [_Line(m.start(), m.start() + len(m.group(0).rstrip("\r\n")), m.group(0).rstrip("\r\n"))
-             for m in _LINE_RE.finditer(text) if m.group(0)]
-    scanner = _MarkdownScanner(text, lines) if input_format == "markdown" else _PlainScanner(text, lines)
+             for m in _LINE_RE.finditer(text, origin) if m.group(0)]
+    if input_format == "markdown":
+        scanner: _MarkdownScanner | _PlainScanner = _MarkdownScanner(text, lines, origin)
+    else:
+        scanner = _PlainScanner(text, lines)
     blocks = scanner.scan()
     titles = REFERENCE_HEADINGS if reference_headings is None else reference_headings
     builder = _DocumentBuilder(
@@ -236,9 +227,10 @@ class _PlainScanner:
 class _MarkdownScanner:
     """Line-oriented block scanner for the Markdown subset described above."""
 
-    def __init__(self, text: str, lines: list[_Line]) -> None:
+    def __init__(self, text: str, lines: list[_Line], origin: int = 0) -> None:
         self.text = text
         self.lines = lines
+        self.origin = origin
         self._work = list(text)
         self.blocks: list[_Block] = []
         self.reference_regions: list[tuple[int, int]] = []
@@ -264,7 +256,7 @@ class _MarkdownScanner:
         return self.blocks
 
     def _front_matter(self) -> int:
-        if not self.lines or self.lines[0].start != 0:
+        if not self.lines or self.lines[0].start != self.origin:
             return 0
         opener = self.lines[0].text.strip()
         if opener not in ("---", "+++"):
@@ -289,7 +281,7 @@ class _MarkdownScanner:
         return self._paragraph(i) if not line.blank else i + 1
 
     def _fence(self, i: int) -> int | None:
-        match = _FENCE_RE.match(self.lines[i].text)
+        match = FENCE_RE.match(self.lines[i].text)
         if not match or (match.group(2)[0] == "`" and "`" in match.group(3)):
             return None
         fence = match.group(2)
@@ -363,7 +355,7 @@ class _MarkdownScanner:
         if i + 1 >= len(self.lines) or "|" not in self.lines[i].text:
             return None
         delim = self.lines[i + 1].text
-        if "-" not in delim or "|" not in delim or not _TABLE_DELIM_RE.match(delim):
+        if "-" not in delim or "|" not in delim or not TABLE_DELIM_RE.match(delim):
             return None
         last = i + 1
         while last + 1 < len(self.lines) and not self.lines[last + 1].blank and "|" in self.lines[last + 1].text:
@@ -374,7 +366,7 @@ class _MarkdownScanner:
     def _starts_block(self, i: int) -> bool:
         text = self.lines[i].text
         return bool(
-            _FENCE_RE.match(text) or _ATX_RE.match(text) or _HR_RE.match(text) or _QUOTE_RE.match(text)
+            FENCE_RE.match(text) or _ATX_RE.match(text) or _HR_RE.match(text) or _QUOTE_RE.match(text)
             or _BULLET_RE.match(text) or _HTML_START_RE.match(text) or _math_opening(text) is not None
             or _FOOTNOTE_DEF_RE.match(text)
         )
@@ -418,11 +410,11 @@ class _MarkdownScanner:
                 k = j
                 while k < len(self.lines) and self.lines[k].blank:
                     k += 1
-                if k < len(self.lines) and _indented(self.lines[k].text):
+                if k < len(self.lines) and is_indented(self.lines[k].text):
                     j = k
                     continue
                 break
-            if not _indented(line.text) and self._starts_block(j):
+            if not is_indented(line.text) and self._starts_block(j):
                 break
             last = j
             j += 1
@@ -449,37 +441,25 @@ class _MarkdownScanner:
         j = i
         while j < len(self.lines):
             line = self.lines[j]
-            bullet = _BULLET_RE.match(line.text)
             if line.blank:
-                k = j
-                while k < len(self.lines) and self.lines[k].blank:
-                    k += 1
-                if k >= len(self.lines):
+                resume = self._list_resumes(j, content_col)
+                if resume is None:
                     break
-                nxt = self.lines[k]
-                indent = len(nxt.text) - len(nxt.text.lstrip())
-                if _BULLET_RE.match(nxt.text) and not _FENCE_RE.match(nxt.text):
-                    j = k
-                    continue
-                if indent >= max(2, content_col) and not _FENCE_RE.match(nxt.text):
-                    j = k
-                    item_last = nxt
+                j, continued = resume
+                if continued:
+                    item_last = self.lines[j]
                     j += 1
-                    continue
+                continue
+            if FENCE_RE.match(line.text):
                 break
-            if _FENCE_RE.match(line.text):
-                break
+            bullet = _BULLET_RE.match(line.text)
             if bullet:
                 if item_start is not None and item_last is not None:
                     items.append((item_start, item_last.end))
-                marker_end = line.start + bullet.end()
                 self._mask(line.start + len(bullet.group(1)), line.start + bullet.end(2))
                 content_col = bullet.end()
-                item_start = marker_end
-                item_last = line
-                j += 1
-                continue
-            if j > i and self._starts_block(j):
+                item_start = line.start + bullet.end()
+            elif j > i and self._starts_block(j):
                 break
             item_last = line
             j += 1
@@ -491,15 +471,36 @@ class _MarkdownScanner:
         self.blocks.append(_Block("list", self.lines[i].start, self.lines[last_line].end, items=items))
         return j
 
+    def _list_resumes(self, j: int, content_col: int) -> tuple[int, bool] | None:
+        """Where a list goes on after the blank lines starting at line ``j``.
+
+        Returns:
+            ``(line, continued)``: the next line, and whether it continues the
+            current item (indented at least to its content) rather than opening
+            a new one; ``None`` when the list ends there.
+        """
+        k = j
+        while k < len(self.lines) and self.lines[k].blank:
+            k += 1
+        if k >= len(self.lines):
+            return None
+        nxt = self.lines[k]
+        if FENCE_RE.match(nxt.text):
+            return None
+        if _BULLET_RE.match(nxt.text):
+            return k, False
+        indent = len(nxt.text) - len(nxt.text.lstrip())
+        return (k, True) if indent >= max(2, content_col) else None
+
     def _indented_code(self, i: int) -> int | None:
         text = self.lines[i].text
-        if not (text.startswith("    ") or text.startswith("\t")):
+        if not is_indented(text):
             return None
         last = i
         j = i + 1
         while j < len(self.lines):
             line = self.lines[j]
-            if not line.blank and not (line.text.startswith("    ") or line.text.startswith("\t")):
+            if not line.blank and not is_indented(line.text):
                 break
             if not line.blank:
                 last = j
@@ -627,7 +628,7 @@ class _DocumentBuilder:
     def _list(self, block: _Block) -> None:
         paragraph: Paragraph | None = None
         for item_start, item_end in block.items:
-            trimmed = _trim(self.work, item_start, item_end)
+            trimmed = trim(self.work, item_start, item_end)
             if trimmed is None:
                 continue
             start, end = trimmed
@@ -703,33 +704,6 @@ def _math_opening(line: str) -> str | None:
     return None
 
 
-def _indented(line: str) -> bool:
-    return line.startswith("    ") or line.startswith("\t")
-
-
-def normalise_heading(title: str) -> str:
-    """A heading title reduced for comparison with reference titles.
-
-    Inline markup, backslash escapes, accents, letter case, a leading section
-    number (``7.``, ``2.1``, ``IV.``, ``A)``) and a final colon are ignored, and
-    whitespace is collapsed: ``## 7. **REFERENCES**:`` gives ``references``.
-    """
-    text = _ESCAPE_RE.sub(r"\1", _strip_inline(title))
-    text = unicodedata.normalize("NFKD", text)
-    text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    text = _WS_RE.sub(" ", text).strip().casefold()
-    text = _NUMBERING_RE.sub("", text, count=1)
-    return text.rstrip(":").strip()
-
-
-def _trim(text: str, start: int, end: int) -> tuple[int, int] | None:
-    while start < end and text[start].isspace():
-        start += 1
-    while end > start and text[end - 1].isspace():
-        end -= 1
-    return (start, end) if start < end else None
-
-
 def _is_dependent(embed_text: str, resources: LanguageResources) -> bool:
     lowered = embed_text.lstrip("\"'“‘«(¿¡ ").lower()
     for connective in resources.connectives:
@@ -738,114 +712,3 @@ def _is_dependent(embed_text: str, resources: LanguageResources) -> bool:
             if not rest or not (rest[0].isalnum() or rest[0] in "'’"):
                 return True
     return False
-
-
-def build_embed_text(kind: str, raw: str) -> str:
-    """Return the text to embed for a unit, stripped of markup.
-
-    Prose units lose inline Markdown (links keep their text, images their alt
-    text, emphasis and code marks are dropped, HTML tags and a leading GFM
-    alert marker such as ``[!NOTE]`` removed). Atomic
-    blocks are embedded from their own content: code without its fences,
-    tables without pipes and delimiter rows, math without its delimiters,
-    HTML without tags, images from their alt text and title (falling back to
-    the file name), front matter without its delimiters. An empty result
-    becomes the kind name, so every unit has something to embed.
-
-    Args:
-        kind: Unit kind.
-        raw: The unit's slice of the text (prose units: with list bullets and
-            quote prefixes already blanked out).
-
-    Returns:
-        A single-line text.
-    """
-    if kind in ("sentence", "list_item"):
-        text = _strip_inline(raw)
-    elif kind == "code":
-        lines = raw.splitlines()
-        if lines and _FENCE_RE.match(lines[0]):
-            lines = lines[1:]
-            if lines and re.match(r"^\s*(`{3,}|~{3,})\s*$", lines[-1]):
-                lines = lines[:-1]
-        text = "\n".join(lines)
-    elif kind == "table":
-        rows = [row for row in raw.splitlines() if not _TABLE_DELIM_RE.match(row)]
-        text = " ".join(" ".join(cell.strip() for cell in row.strip().strip("|").split("|")) for row in rows)
-        text = _strip_inline(text)
-    elif kind == "math":
-        text = raw.strip().removeprefix("$$").removesuffix("$$").removeprefix("\\[").removesuffix("\\]")
-    elif kind == "html":
-        text = _HTML_TAG_RE.sub(" ", raw)
-        if not text.strip():
-            text = raw
-    elif kind == "image":
-        alts = re.findall(r"!\[([^\]]*)\]", raw) + re.findall(r"""(?:alt|title)\s*=\s*["']([^"']*)["']""", raw)
-        titles = re.findall(r"""\(\S+\s+["']([^"']+)["']\)""", raw)
-        text = " ".join(a for a in alts + titles if a.strip())
-        if not text.strip():
-            names = re.findall(r"([\w.-]+\.(?:png|jpe?g|gif|svg|webp|bmp|tiff?))", raw, re.IGNORECASE)
-            text = " ".join(names)
-    elif kind == "front_matter":
-        lines = raw.splitlines()
-        text = "\n".join(lines[1:-1]) if len(lines) >= 2 else raw
-    else:
-        text = raw
-    collapsed = _WS_RE.sub(" ", text).strip()
-    return collapsed or kind.replace("_", " ")
-
-
-def link_profile(text: str) -> tuple[int, float]:
-    """Count the links of a block and the share of its visible text they make up.
-
-    Links are inline and reference-style links (``[text](url)``,
-    ``[text][ref]``, an empty anchor included), autolinks (``<https://…>``) and
-    bare ``http(s)://`` URLs. Images are not links and their alt text is not
-    visible text; an escaped bracket (``\\[1\\]``) never opens a link. The share
-    counts letters and digits only, so markup and punctuation do not weigh.
-
-    Returns:
-        The number of links and the anchors' share of the visible letters and
-        digits (0 for a block with no visible text).
-    """
-    links = 0
-    anchors = 0
-
-    def anchor(match: re.Match[str]) -> str:
-        nonlocal links, anchors
-        links += 1
-        visible = next((group for group in match.groups() if group), "")
-        anchors += _letter_count(visible)
-        return f" {visible} "
-
-    text = _INLINE_IMAGE_RE.sub(" ", text)
-    text = _LINK_ANCHOR_RE.sub(anchor, text)
-    text = _BARE_URL_RE.sub(anchor, text)
-    text = _HTML_TAG_RE.sub(" ", text)
-    total = _letter_count(text)
-    return links, (anchors / total if total else 0.0)
-
-
-def is_link_list(text: str) -> bool:
-    """Whether a block is mostly links: navigation, link lists, tag lines.
-
-    True with at least :data:`MIN_LINKS` links that make up at least
-    :data:`LINK_SHARE` of the visible text (see :func:`link_profile`).
-    """
-    links, share = link_profile(text)
-    return links >= MIN_LINKS and share >= LINK_SHARE
-
-
-def _letter_count(text: str) -> int:
-    return len(_LETTER_RE.findall(text))
-
-
-def _strip_inline(text: str) -> str:
-    text = _ALERT_RE.sub("", text, count=1)
-    text = _INLINE_IMAGE_RE.sub(r"\1", text)
-    text = _INLINE_LINK_RE.sub(r"\1", text)
-    text = _FOOTNOTE_REF_RE.sub("", text)
-    text = _HTML_TAG_RE.sub(" ", text)
-    text = _BACKTICK_RE.sub("", text)
-    text = _EMPHASIS_RE.sub("", text)
-    return text

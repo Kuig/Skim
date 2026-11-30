@@ -17,21 +17,24 @@ import streamlit as st
 from skim import logger
 from skim.analysis import AnalysisData, prepare_analysis
 from skim.api import condense, load_source
+from skim.embedding import apply_to_client, listed_name
 from skim.errors import BudgetTooSmallError, SkimError
 from skim.gui.document_view import document_view
 from skim.gui.file_dialog import pick_document
 from skim.gui.parameter_help import HELP, policy_help
-from skim.gui.view_model import HEAT_COLORS, HEATMAP_MODES, build_segments, output_name, output_text, unit_details
-from skim.models import ATOMIC_POLICIES, LENGTHS, POLICY_KEYS, BudgetSpec, SelectionParams, SkimResult
-from skim.settings import (
-    CONFIG_FILENAME,
-    DEFAULT_LENGTH_TARGETS,
-    DEVICES,
-    QUERY_LENGTH_RATIOS,
-    SkimSettings,
-    apply_to_client,
-    resolve_config_path,
+from skim.gui.view_model import (
+    HEAT_COLORS,
+    HEATMAP_MODES,
+    budget_start,
+    build_segments,
+    heatmap_caption,
+    on_grid,
+    output_name,
+    resolved_caption,
+    unit_details,
 )
+from skim.models import ATOMIC_POLICIES, LENGTHS, POLICY_KEYS, BudgetSpec, SelectionParams, SkimResult
+from skim.settings import CONFIG_FILENAME, DEVICES, SkimSettings, resolve_config_path
 from skim.store import ResultStore
 
 logger.set_backend("streamlit")
@@ -54,6 +57,21 @@ TOKENS_STEP = 100
 # Lexical weight slider (min, max, step): the range the calibration explored.
 LEXICAL_RANGE = (0.0, 1.0, 0.05)
 VIEW_KEY = "document_view"
+
+# Session state set by the app itself (widget keys are named where their widget is drawn).
+SOURCE_PATH = "source_path"  # the document path, also the Path widget's key
+ANALYSIS = "analysis"  # the current AnalysisData, or None
+ANALYSIS_ERROR = "analysis_error"
+ANALYSE_REQUESTED = "analyse_requested"
+APPLIED_QUERY = "applied_query"  # the query in force, as typed
+EXPANDED = "expanded"  # ids of the cut groups opened in the condensed view
+SELECTED = "selected"  # ids of the units shown in the side panel (at most two)
+STORE = "store"
+RESULT = "result"  # the current SkimResult, or None
+RESULT_ERROR = "result_error"
+RESULT_KEY = "result_key"  # what the current result was computed from
+LAST_LENGTH = "last_length"  # the last length preset chosen, where "custom" starts from
+
 # Denser layout than Streamlit's defaults: a lower top bar (the page content must start below it,
 # or the bar covers it), less padding around the page and the sidebar, tighter sidebar widgets,
 # smaller report metrics.
@@ -83,23 +101,33 @@ def _load_settings(config: str | None) -> SkimSettings:
     return SkimSettings.load(config)
 
 
-def _init_state(arguments: argparse.Namespace) -> None:
-    st.session_state.setdefault("source_path", arguments.input or "")
-    st.session_state.setdefault("analysis", None)
-    st.session_state.setdefault("analysis_error", None)
-    st.session_state.setdefault("applied_query", "")
-    st.session_state.setdefault("expanded", [])
-    st.session_state.setdefault("selected", [])
-    st.session_state.setdefault("store", ResultStore())
-    st.session_state.setdefault("result_key", None)
-    st.session_state.setdefault("result", None)
-    st.session_state.setdefault("result_error", None)
+def _settings(config: str | None) -> SkimSettings:
+    """The settings file's contents; the defaults, with an error box, when it cannot be read."""
+    try:
+        return _load_settings(config)
+    except (SkimError, OSError) as exc:
+        st.error(f"{type(exc).__name__}: {exc} The built-in defaults are used.")
+        return SkimSettings()
+
+
+def _init_state(arguments: argparse.Namespace, settings: SkimSettings) -> None:
+    st.session_state.setdefault(SOURCE_PATH, arguments.input or "")
+    st.session_state.setdefault(ANALYSIS, None)
+    st.session_state.setdefault(ANALYSIS_ERROR, None)
+    st.session_state.setdefault(APPLIED_QUERY, "")
+    st.session_state.setdefault(EXPANDED, [])
+    st.session_state.setdefault(SELECTED, [])
+    # results are kept for the session only: exploring parameters never writes next to the document
+    st.session_state.setdefault(STORE, ResultStore(settings.state.max_results, sidecar=False))
+    st.session_state.setdefault(RESULT_KEY, None)
+    st.session_state.setdefault(RESULT, None)
+    st.session_state.setdefault(RESULT_ERROR, None)
 
 
 def _browse() -> None:
     chosen = pick_document()
     if chosen:
-        st.session_state["source_path"] = chosen
+        st.session_state[SOURCE_PATH] = chosen
 
 
 def _config_target(config: str | None) -> Path:
@@ -151,13 +179,14 @@ def _model_picker(settings: SkimSettings) -> tuple[str, int | None]:
                    "Type the model name.")
     elif current not in models:
         st.caption(f"'{current}' is not offered by '{provider}' now.")
-    model = (st.session_state["embedding_model"] or "").strip() or settings.embedding.model
-    return model, models.get(model) or models.get(f"{model}:latest")
+    model = _current_model(settings)
+    listed = listed_name(models, model)
+    return model, models[listed] if listed else None
 
 
 def _apply_query() -> None:
     """Apply the typed query; an empty one removes it."""
-    st.session_state["applied_query"] = st.session_state.get("query_input", "") or ""
+    st.session_state[APPLIED_QUERY] = st.session_state.get("query_input", "") or ""
 
 
 def _current_model(settings: SkimSettings) -> str:
@@ -165,17 +194,9 @@ def _current_model(settings: SkimSettings) -> str:
 
 
 def _profile_caption(settings: SkimSettings, model: str, device: str, reported: int | None) -> str:
-    profile, known = settings.embedding.profile(model)
-    if not known:
-        cap = settings.embedding.max_reported_context
-        if not reported:
-            context = f"a {profile.context_tokens}-token context"
-        elif reported > cap:
-            context = f"a {cap}-token context ('{settings.embedding.provider}' reports {reported}, capped)"
-        else:
-            context = f"the {reported}-token context reported by '{settings.embedding.provider}'"
-        return (f"Embedding on {device}. No profile for '{model}': no prefixes and {context} "
-                "(see embedding.models in the settings).")
+    profile, note = settings.embedding.effective_profile(model, reported)
+    if note is not None:
+        return f"Embedding on {device}. {note} See embedding.models in the settings."
     prefixes = "model prefixes" if profile.document_prefix or profile.query_prefix else "no prefixes"
     return f"Embedding on {device} · context {profile.context_tokens} tok · {prefixes}"
 
@@ -205,15 +226,15 @@ def _save_settings(settings: SkimSettings, params: SelectionParams, target: Path
 def _request_analysis() -> None:
     # The analysis runs in the script body, not in this callback: Streamlit shows what a callback
     # writes at the top of the page, and the analysis log belongs below the result.
-    st.session_state["analyse_requested"] = True
+    st.session_state[ANALYSE_REQUESTED] = True
 
 
 def _analyse(settings: SkimSettings) -> None:
     settings = _analysis_settings(settings)
     try:
-        text, path = load_source(path=st.session_state["source_path"].strip())
-    except (OSError, UnicodeDecodeError, SkimError) as exc:
-        st.session_state["analysis_error"] = f"{type(exc).__name__}: {exc}"
+        text, path = load_source(path=st.session_state[SOURCE_PATH].strip())
+    except SkimError as exc:
+        st.session_state[ANALYSIS_ERROR] = f"{type(exc).__name__}: {exc}"
         return
     # The embedding logs its steps into the box; the section topics, needed by any selection
     # without a query, are embedded here too rather than on the first selection.
@@ -221,15 +242,15 @@ def _analyse(settings: SkimSettings) -> None:
         try:
             analysis = prepare_analysis(text, settings, source_path=path)
             analysis.text_themes()
-        except SkimError as exc:
+        except Exception as exc:  # the provider's own failures included: the page shows them, never a traceback
             status.update(label="Analysis failed", state="error")
-            st.session_state["analysis_error"] = f"{type(exc).__name__}: {exc}"
+            st.session_state[ANALYSIS_ERROR] = f"{type(exc).__name__}: {exc}"
             return
         doc = analysis.document
         status.update(label=f"Analysed: {len(doc.units)} units, {len(doc.sections)} sections", state="complete",
                       expanded=False)
-    st.session_state.update(analysis=analysis, analysis_error=None, expanded=[], selected=[],
-                            result_key=None, result=None, result_error=None)
+    st.session_state.update({ANALYSIS: analysis, ANALYSIS_ERROR: None, EXPANDED: [], SELECTED: [],
+                             RESULT_KEY: None, RESULT: None, RESULT_ERROR: None})
 
 
 def _on_unit_click() -> None:
@@ -237,10 +258,10 @@ def _on_unit_click() -> None:
     unit = getattr(state, "unit_click", None) if state is not None else None
     if unit is None:
         return
-    selected = [u for u in st.session_state["selected"] if u != unit]
-    if len(selected) == len(st.session_state["selected"]):
+    selected = [u for u in st.session_state[SELECTED] if u != unit]
+    if len(selected) == len(st.session_state[SELECTED]):
         selected = (selected + [unit])[-2:]
-    st.session_state["selected"] = selected
+    st.session_state[SELECTED] = selected
 
 
 def _on_marker_click() -> None:
@@ -248,12 +269,12 @@ def _on_marker_click() -> None:
     group = getattr(state, "marker_click", None) if state is not None else None
     if group is None:
         return
-    expanded = list(st.session_state["expanded"])
+    expanded = list(st.session_state[EXPANDED])
     if group in expanded:
         expanded.remove(group)
     else:
         expanded.append(group)
-    st.session_state["expanded"] = expanded
+    st.session_state[EXPANDED] = expanded
 
 
 def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
@@ -261,7 +282,7 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
         st.header("Skim", anchor=False)
         st.subheader("Document")
         row = st.columns([4, 1], vertical_alignment="bottom")
-        row[0].text_input("Path", key="source_path", help=HELP["source_path"])
+        row[0].text_input("Path", key=SOURCE_PATH, help=HELP["source_path"])
         row[1].button("Browse", icon=":material/folder_open:", key="browse", help="Choose a file", on_click=_browse)
         st.checkbox("Split list items", value=settings.segmentation.split_list_items, key="split_list_items",
                     help=HELP["split_list_items"])
@@ -277,11 +298,14 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
         with st.form("query_form", border=False):
             st.text_input("Query", key="query_input", help=HELP["query_input"])
             st.form_submit_button("Apply query", help=HELP["apply_query"], on_click=_apply_query)
-        has_query = bool(st.session_state["applied_query"].strip())
-        budget = _length_controls(settings, defaults.budget, model, has_query)
+        has_query = bool(st.session_state[APPLIED_QUERY].strip())
+        # a preset means what it means for the analysed model; before any analysis, for the chosen one
+        analysis = st.session_state[ANALYSIS]
+        selection_model = analysis.model if analysis is not None else model
+        budget = _length_controls(settings, settings.requested_budget(defaults.budget), selection_model, has_query)
         with st.expander("More parameters"):
             low, high, step = LEXICAL_RANGE
-            lexical = st.slider("Lexical weight", low, high, _on_grid(defaults.lexical_weight, low, high, step), step,
+            lexical = st.slider("Lexical weight", low, high, on_grid(defaults.lexical_weight, low, high, step), step,
                                 key="lexical_weight", help=HELP["lexical_weight"])
             policies = {kind: st.selectbox(f"Policy: {kind.replace('_', ' ')}", ATOMIC_POLICIES,
                                            index=ATOMIC_POLICIES.index(defaults.atomic_policies.get(kind, "select")),
@@ -300,75 +324,54 @@ def _length_controls(settings: SkimSettings, default: BudgetSpec, model: str, ha
     length = st.segmented_control("Length", [*LENGTHS, CUSTOM], default=default.length or CUSTOM, key="length",
                                   help=HELP["length"]) or (default.length or CUSTOM)
     if length != CUSTOM:
-        st.session_state["last_length"] = length
-        st.caption(_resolved_caption(settings.resolve_budget(BudgetSpec(length=length), model, has_query), has_query))
+        st.session_state[LAST_LENGTH] = length
+        st.caption(resolved_caption(settings.resolve_budget(BudgetSpec(length=length), model, has_query), has_query))
         return BudgetSpec(length=length)
     # A custom budget starts from what the last preset meant for this model and call.
-    start = BudgetSpec(length=st.session_state["last_length"]) if "last_length" in st.session_state else default
+    start = BudgetSpec(length=st.session_state[LAST_LENGTH]) if LAST_LENGTH in st.session_state else default
     budget = _budget_controls(settings.resolve_budget(start, model, has_query))
     if has_query and budget.mode == "min_coverage":
         st.caption(HELP["coverage_with_query"])
     return budget
 
 
-def _resolved_caption(budget: BudgetSpec, has_query: bool) -> str:
-    if budget.mode == "ratio":
-        return f"Ceiling {budget.ratio:.0%} of the original{' (query)' if has_query else ''}."
-    return f"Coverage target {budget.min_coverage:g} for this model."
-
-
-def _on_grid(value: float, low: float, high: float, step: float) -> float:
-    """``value`` clamped to [low, high] and rounded to the slider's step."""
-    return round(min(high, max(low, round(value / step) * step)), 3)
-
-
 def _budget_controls(default: BudgetSpec) -> BudgetSpec:
-    """The budget mode and its value.
-
-    The value starts from ``default`` when it has the same mode; otherwise
-    from what the current result reached (its ratio or its tokens), so that
-    switching mode keeps about the same length, else from the medium preset.
-    """
+    """The budget mode and its value, starting as :func:`~skim.gui.view_model.budget_start` says."""
     mode = st.segmented_control("Budget", ["min_coverage", "ratio", "max_tokens"],
                                 default=default.mode, key="budget_mode",
                                 help=HELP["budget_mode"]) or "min_coverage"
-    current = st.session_state.get("result")
-    report = current.report if current is not None else None
+    current = st.session_state.get(RESULT)
+    start = budget_start(default, mode, current.report if current is not None else None)
     if mode == "max_tokens":
-        start = default.max_tokens or (report.result_tokens if report else 1000)
         value = st.number_input("Max tokens", min_value=1, value=int(start), step=TOKENS_STEP,
                                 key="budget_tokens", help=HELP["budget_tokens"])
         return BudgetSpec(max_tokens=int(value))
-    if mode == "min_coverage":
-        (low, high, step), label = COVERAGE_RANGE, "Coverage target"
-        fallback = DEFAULT_LENGTH_TARGETS["medium"]
-    else:
-        (low, high, step), label = RATIO_RANGE, "Ratio"
-        fallback = report.ratio if report else QUERY_LENGTH_RATIOS["medium"]
-    start = float(default.value) if default.mode == mode and default.value else fallback
-    value = st.slider(label, low, high, _on_grid(start, low, high, step), step, key=f"budget_{mode}",
+    (low, high, step), label = (COVERAGE_RANGE, "Coverage target") if mode == "min_coverage" else (RATIO_RANGE, "Ratio")
+    value = st.slider(label, low, high, on_grid(start, low, high, step), step, key=f"budget_{mode}",
                       help=HELP[f"budget_{mode}"])
     return BudgetSpec(**{mode: round(float(value), 3)})
 
 
 def _result(analysis: AnalysisData, params: SelectionParams, settings: SkimSettings) -> None:
-    query = st.session_state["applied_query"].strip() or None
-    key = (id(analysis), repr(params), query)
-    if st.session_state["result_key"] == key:
+    query = st.session_state[APPLIED_QUERY]
+    key = (id(analysis), repr(params), query.strip())
+    if st.session_state[RESULT_KEY] == key:
         return
-    logger.set_backend("silent")
+    # the log line of a new query's embedding lands in a placeholder emptied once the selection is done
+    transient = st.empty()
     try:
-        with st.spinner("Selecting...", show_time=True):
+        with transient.container(), st.spinner("Selecting...", show_time=True):
             result = condense(params=params, query=query, settings=settings, analysis=analysis,
-                              store=st.session_state["store"])
-        st.session_state.update(result=result, result_error=None)
+                              store=st.session_state[STORE])
+        st.session_state.update({RESULT: result, RESULT_ERROR: None})
     except BudgetTooSmallError as exc:
-        st.session_state.update(result=None, result_error=f"{exc}")
-    except SkimError as exc:
-        st.session_state.update(result=None, result_error=f"{type(exc).__name__}: {exc}")
+        st.session_state.update({RESULT: None, RESULT_ERROR: f"{exc}"})
+    except Exception as exc:  # a new query is embedded here: the provider may fail too
+        st.session_state.update({RESULT: None, RESULT_ERROR: f"{type(exc).__name__}: {exc}"})
     finally:
-        logger.set_backend("streamlit")
-    st.session_state.update(result_key=key, expanded=[])
+        transient.empty()
+    # set in every case, so a failure is shown once instead of retried on every rerun
+    st.session_state.update({RESULT_KEY: key, EXPANDED: []})
 
 
 _BUDGET_LABELS = {"min_coverage": "Min coverage", "ratio": "Max ratio", "max_tokens": "Max tokens"}
@@ -392,7 +395,7 @@ def _save_output(analysis: AnalysisData, result: SkimResult) -> None:
     """Download the condensed text as shown, expanded groups included, with or without markers."""
     st.subheader("Output")
     detailed = st.checkbox("Detailed markers", value=True, key="output_detailed", help=HELP["output_detailed"])
-    text = output_text(analysis.document.text, result, st.session_state["expanded"], plain=not detailed)
+    text = result.render(st.session_state[EXPANDED], plain=not detailed)
     name = output_name(analysis.source_path, analysis.document.input_format)
     st.download_button("Save output", text, file_name=name, mime="text/plain",
                        icon=":material/download:", key="save_output", width="stretch", help=HELP["save_output"])
@@ -401,7 +404,7 @@ def _save_output(analysis: AnalysisData, result: SkimResult) -> None:
 def _selection_panel(analysis: AnalysisData, result: SkimResult) -> None:
     text = analysis.document.text
     st.subheader("Selected units")
-    selected = st.session_state["selected"]
+    selected = st.session_state[SELECTED]
     if not selected:
         st.caption("Click a unit in the document to inspect it; click a second one to compare them.")
         return
@@ -412,7 +415,7 @@ def _selection_panel(analysis: AnalysisData, result: SkimResult) -> None:
             status = "kept" if record.kept else f"cut (group #{record.group_id})"
             st.markdown(f"**#{record.id}** · {record.kind.replace('_', ' ')} · {status}")
             st.text(details.text)
-            st.caption(f"coverage {record.coverage:.3f} · adherence {record.relevance:.2f} · "
+            st.caption(f"coverage gain {record.coverage_gain:.3f} · adherence {record.adherence:.2f} · "
                        f"combined {record.combined:.3f} · rank {record.rank} · weight {record.weight:.2f}")
             if not record.kept:
                 if details.covered_by is None:
@@ -422,30 +425,21 @@ def _selection_panel(analysis: AnalysisData, result: SkimResult) -> None:
                     st.text(details.covered_by)
     if len(selected) == 2:
         st.metric("Similarity of the two units", f"{analysis.similarity(selected[0], selected[1]):.3f}")
-    st.button("Clear selection", key="clear_selection", on_click=lambda: st.session_state.update(selected=[]))
-
-
-def _heatmap_caption(mode: str) -> str:
-    return {
-        "coverage": "Darker: larger contribution to the weighted coverage when picked.",
-        "relevance": "Darker: closer to the topic (the unit's section, or the query).",
-        "combined": "Darker: picked earlier by the selection.",
-        "residual": "Darker: cut text that the kept text represents poorly. Kept text is neutral.",
-    }[mode]
+    st.button("Clear selection", key="clear_selection", on_click=lambda: st.session_state.update({SELECTED: []}))
 
 
 def _main_area(params: SelectionParams, settings: SkimSettings) -> None:
     """Report, view controls, document pane and the side panel of the current analysis."""
-    analysis = st.session_state["analysis"]
-    if st.session_state["analysis_error"]:
-        st.error(st.session_state["analysis_error"])
+    analysis = st.session_state[ANALYSIS]
+    if st.session_state[ANALYSIS_ERROR]:
+        st.error(st.session_state[ANALYSIS_ERROR])
     if analysis is None:
         st.info("Choose a document in the sidebar and press Analyse.")
         return
     _result(analysis, params, settings)
-    result = st.session_state["result"]
+    result = st.session_state[RESULT]
     if result is None:
-        st.error(st.session_state["result_error"] or "No result.")
+        st.error(st.session_state[RESULT_ERROR] or "No result.")
         return
     _report(result)
 
@@ -457,21 +451,21 @@ def _main_area(params: SelectionParams, settings: SkimSettings) -> None:
     weighted = controls[3].toggle("Weighted residual", key="weighted_residual", disabled=mode != "residual",
                                   help=HELP["weighted_residual"])
     condensed = controls[4].toggle("Condensed view", value=False, key="condensed", help=HELP["condensed"])
-    controls[5].button("Collapse all", key="collapse_all", disabled=not st.session_state["expanded"],
-                       help=HELP["collapse_all"], on_click=lambda: st.session_state.update(expanded=[]))
+    controls[5].button("Collapse all", key="collapse_all", disabled=not st.session_state[EXPANDED],
+                       help=HELP["collapse_all"], on_click=lambda: st.session_state.update({EXPANDED: []}))
 
     left, right = st.columns([3, 1])
     with left:
         segments = build_segments(
             analysis.document.text, analysis.document.spans, result,
             heatmap=mode if heatmap_on else None, condensed=condensed,
-            expanded=st.session_state["expanded"], selected=st.session_state["selected"],
+            expanded=st.session_state[EXPANDED], selected=st.session_state[SELECTED],
             weighted_residual=weighted,
         )
         document_view(segments, HEAT_COLORS[mode], key=VIEW_KEY,
                       on_unit_click=_on_unit_click, on_marker_click=_on_marker_click)
         if heatmap_on:
-            st.caption(_heatmap_caption(mode))
+            st.caption(heatmap_caption(mode))
     with right:
         _selection_panel(analysis, result)
         _save_output(analysis, result)
@@ -480,13 +474,13 @@ def _main_area(params: SelectionParams, settings: SkimSettings) -> None:
 st.set_page_config(page_title="Skim", layout="wide")
 st.html(_COMPACT_CSS)
 arguments = _cli_arguments()
-_init_state(arguments)
-settings = _load_settings(arguments.config)
+settings = _settings(arguments.config)
+_init_state(arguments, settings)
 
 params = _sidebar(settings, _config_target(arguments.config))
 body = st.container()
 log_area = st.container()
-if st.session_state.pop("analyse_requested", False):
+if st.session_state.pop(ANALYSE_REQUESTED, False):
     with log_area:
         _analyse(settings)
 with body:

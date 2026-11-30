@@ -13,9 +13,11 @@ from skim.settings import (
     EmbeddingSettings,
     ModelProfile,
     SkimSettings,
-    apply_to_client,
     resolve_config_path,
 )
+from skim.embedding import apply_to_client
+import skim.embedding as embedding_module
+import skim.serialization as serialization_module
 import skim.settings as settings_module
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -98,7 +100,7 @@ class SettingsLoadTest(unittest.TestCase):
 
     def test_unknown_keys_are_dropped_with_warning(self) -> None:
         path = _write(self.dir, {"bogus": 1, "embedding": {"nonsense": True}})
-        with mock.patch.object(settings_module, "log_warning") as warn:
+        with mock.patch.object(serialization_module, "log_warning") as warn:
             settings = SkimSettings.load(path)
         self.assertEqual(settings, SkimSettings())
         messages = " ".join(call.args[0] for call in warn.call_args_list)
@@ -110,7 +112,7 @@ class SettingsLoadTest(unittest.TestCase):
                                                "gamma": 0.2},
                                  "query_selection": {"tau": 0.3},
                                  "segmentation": {"atomic_chunk_tokens": 20}})
-        with mock.patch.object(settings_module, "log_warning") as warn:
+        with mock.patch.object(serialization_module, "log_warning") as warn:
             settings = SkimSettings.load(path)
         self.assertEqual(settings, SkimSettings())
         messages = " ".join(call.args[0] for call in warn.call_args_list)
@@ -238,10 +240,10 @@ class ModelProfileTest(unittest.TestCase):
 
 class ApplyToClientTest(unittest.TestCase):
     def setUp(self) -> None:
-        settings_module._applied = None
+        embedding_module._applied = None
 
     def tearDown(self) -> None:
-        settings_module._applied = None
+        embedding_module._applied = None
 
     def test_registers_only_set_values_once(self) -> None:
         with mock.patch("unified_ai_client.configure_provider") as configure:

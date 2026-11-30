@@ -6,13 +6,13 @@ of cut units with a marker that can be expanded back to the original text.
 """
 from __future__ import annotations
 
-import io
 import sys
 
-if sys.stdout and sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace", line_buffering=True)
-if sys.stderr and sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace", line_buffering=True)
+# UTF-8 console: the same stream objects are reconfigured in place, so nothing the host process
+# already wrote is lost and references to sys.stdout taken earlier stay valid.
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure") and (_stream.encoding or "").lower() != "utf-8":
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 from skim.analysis import AnalysisData, prepare_analysis
 from skim.api import AnalysisCache, analyze, build_params, condense, expand, render_partial
@@ -21,6 +21,7 @@ from skim.errors import (
     BudgetTooSmallError,
     ConfigurationError,
     EmbeddingContextError,
+    EmbeddingProviderError,
     ParameterError,
     SkimError,
     UnknownResultError,
@@ -65,5 +66,6 @@ __all__ = [
     "ParameterError",
     "BudgetTooSmallError",
     "EmbeddingContextError",
+    "EmbeddingProviderError",
     "UnknownResultError",
 ]

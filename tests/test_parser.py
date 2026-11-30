@@ -3,7 +3,8 @@ from __future__ import annotations
 import unittest
 
 from skim.language import resolve_language
-from skim.markdown_parser import build_embed_text, is_link_list, link_profile, normalise_heading, parse_document
+from skim.markdown_parser import parse_document
+from skim.markdown_text import build_embed_text, is_link_list, link_profile, normalise_heading
 from skim.settings import SkimSettings
 from skim.tokens import TokenEstimator
 from support import assert_tiling, parse, unit_texts
@@ -79,6 +80,16 @@ class TilingTest(unittest.TestCase):
                 doc = parse(text)
                 assert_tiling(self, doc)
                 self.assertEqual(len(doc.units), len(parse(SAMPLE).units))
+
+    def test_byte_order_mark_is_glue(self) -> None:
+        for text in ("﻿# Title\n\nOne sentence. Two sentence.\n", "﻿---\ntitle: x\n---\n\nBody here.\n"):
+            with self.subTest(text=text[:8]):
+                doc = parse(text)
+                assert_tiling(self, doc)
+                self.assertEqual(doc.spans[0].kind, "glue")
+                self.assertEqual((doc.spans[0].start, doc.spans[0].end), (0, 1))
+                self.assertEqual([u.kind for u in doc.units][0], "sentence" if "#" in text else "front_matter")
+        self.assertEqual(parse("﻿# Title\n\nOne.\n").sections[1].title, "Title")
 
     def test_no_trailing_newline(self) -> None:
         doc = parse("# T\n\nOne. Two")

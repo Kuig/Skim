@@ -1,4 +1,9 @@
-"""Command-line entry point: ``skim condense | analyze | mcp | gui``."""
+"""Command-line entry point: ``skim condense | analyze | mcp | gui``.
+
+Text is read and written exactly as it is: UTF-8, with its own line endings,
+so the offsets in a JSON result point into the input file and a condensed
+text keeps the input's line endings.
+"""
 from __future__ import annotations
 
 import argparse
@@ -9,8 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from skim import logger
-from skim.logger import log_error, log_save
+from skim.logger import log_error, log_metric, log_save, log_success
 from skim.models import LENGTHS
+from skim.settings import describe_length_presets
 
 _SELECTION_FLAGS = ("length", "ratio", "max_tokens", "min_coverage", "lexical_weight")
 
@@ -20,6 +26,11 @@ def _parse_assignment(raw: str, flag: str) -> tuple[str, str]:
         raise argparse.ArgumentTypeError(f"{flag} expects KEY=VALUE, got '{raw}'.")
     key, value = raw.split("=", 1)
     return key.strip(), value.strip()
+
+
+def _policy(raw: str) -> tuple[str, str]:
+    """A ``--policy KIND=POLICY`` value; a malformed one is a usage error."""
+    return _parse_assignment(raw, "--policy")
 
 
 def _json_value(raw: str) -> Any:
@@ -64,26 +75,38 @@ def selection_params(args: argparse.Namespace, settings: Any) -> Any:
     """Selection parameters from the command-line flags over the settings' defaults."""
     from skim.api import build_params
 
-    policies = dict(_parse_assignment(raw, "--policy") for raw in (args.policy or []))
+    policies = dict(args.policy or [])
     values = {name: getattr(args, name) for name in _SELECTION_FLAGS}
     return build_params(settings, atomic_policies=policies or None, **values)
 
 
 def _read_input(source: str) -> tuple[str | None, str | None]:
-    if source == "-":
-        return sys.stdin.read(), None
-    return None, source
+    if source != "-":
+        return None, source
+    raw = getattr(sys.stdin, "buffer", None)
+    return (raw.read().decode("utf-8") if raw is not None else sys.stdin.read()), None
+
+
+def _write_file(path: str, text: str) -> None:
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(text)
 
 
 def _write(text: str, output: str | None) -> None:
     if output:
-        Path(output).write_text(text, encoding="utf-8")
+        _write_file(output, text)
         log_save(f"Written to {output}")
-    else:
+        return
+    if not text.endswith(("\n", "\r")):
+        text += "\n"
+    sys.stdout.flush()
+    raw = getattr(sys.stdout, "buffer", None)
+    if raw is None:  # a text-only stream (an IDE console): it decides the line endings
         sys.stdout.write(text)
-        if not text.endswith("\n"):
-            sys.stdout.write("\n")
         sys.stdout.flush()
+        return
+    raw.write(text.encode("utf-8"))
+    raw.flush()
 
 
 def _route_logs(args: argparse.Namespace) -> None:
@@ -96,20 +119,24 @@ def _route_logs(args: argparse.Namespace) -> None:
 
 def cmd_condense(args: argparse.Namespace) -> None:
     """Handle ``condense``: print or write the condensed text (or the JSON result)."""
-    from skim.api import condense, render_partial
+    from skim.api import condense
 
     _route_logs(args)
     settings = load_settings(args)
     text, path = _read_input(args.input)
     result = condense(text, path=path, query=args.query, params=selection_params(args, settings),
                       settings=settings, language=args.language, input_format=args.input_format)
+    report = result.report
+    log_metric(f"{report.original_tokens} -> {report.result_tokens} estimated tokens "
+               f"(ratio {report.ratio:.2f}, coverage {report.coverage:.2f})")
+    log_success(f"Condensed into result {result.result_id} with {len(result.groups)} cut groups")
     if args.structured_output:
-        Path(args.structured_output).write_text(result.to_json(), encoding="utf-8")
+        _write_file(args.structured_output, result.to_json())
         log_save(f"Structured result written to {args.structured_output}")
     if args.json:
         output = result.to_json()
     elif args.plain_markers:
-        output = render_partial(result.result_id, (), plain=True)
+        output = result.render(plain=True)
     else:
         output = result.text
     _write(output, args.output)
@@ -118,17 +145,12 @@ def cmd_condense(args: argparse.Namespace) -> None:
 def cmd_analyze(args: argparse.Namespace) -> None:
     """Handle ``analyze``: print or write the per-unit scores as JSON."""
     from skim.api import analyze
-    from skim.models import BudgetSpec
 
     _route_logs(args)
     settings = load_settings(args)
     text, path = _read_input(args.input)
-    params = selection_params(args, settings)
-    budget = BudgetSpec(length=args.length, ratio=args.ratio, max_tokens=args.max_tokens,
-                        min_coverage=args.min_coverage)
-    result = analyze(text, path=path, query=args.query, params=params,
-                     budget=budget if budget.mode else None, settings=settings,
-                     language=args.language, input_format=args.input_format)
+    result = analyze(text, path=path, query=args.query, params=selection_params(args, settings),
+                     settings=settings, language=args.language, input_format=args.input_format)
     _write(result.to_json(), args.output)
 
 
@@ -162,17 +184,18 @@ def cmd_gui(args: argparse.Namespace) -> None:
         extra += ["--config", str(Path(args.config).resolve())]
     if extra:
         command += ["--"] + extra
-    subprocess.run(command)
+    returncode = subprocess.run(command).returncode
+    if returncode:
+        sys.exit(returncode)
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("input", help="Markdown or text file to read ('-' reads standard input; .txt is plain text).")
     parser.add_argument("--query", help="Text describing what matters; the selection concentrates on it.")
     parser.add_argument("--length", choices=LENGTHS,
-                        help="How much to keep: about 40/55/70%% of the text without a query, 20/30/40%% with one "
-                             "(default: medium).")
+                        help=f"How much to keep: {describe_length_presets()} (default: medium).".replace("%", "%%"))
     parser.add_argument("--max-tokens", type=int, help="Hard ceiling in estimated tokens, markers included.")
-    parser.add_argument("--policy", action="append", metavar="KIND=POLICY",
+    parser.add_argument("--policy", action="append", metavar="KIND=POLICY", type=_policy,
                         help="Block policy, e.g. code=keep, table=drop or references=select (repeatable).")
     parser.add_argument("--language", help="Language code (default: detected).")
     parser.add_argument("--input-format", choices=("markdown", "text"), help="Input format (default: from extension).")
@@ -205,10 +228,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_condense = subparsers.add_parser("condense", help="Condense a document, replacing cut text with markers.")
     _add_common(p_condense)
-    p_condense.add_argument("--json", action="store_true", help="Print the structured result as JSON instead of the text.")
+    shape = p_condense.add_mutually_exclusive_group()
+    shape.add_argument("--json", action="store_true", help="Print the structured result as JSON instead of the text.")
+    shape.add_argument("--plain-markers", action="store_true",
+                       help="Show each cut as a plain [...], without group id and size (the JSON keeps them).")
     p_condense.add_argument("--structured-output", help="Also write the structured result as JSON to this file.")
-    p_condense.add_argument("--plain-markers", action="store_true",
-                            help="Show each cut as a plain [...], without group id and size (the JSON keeps them).")
     p_condense.set_defaults(func=cmd_condense)
 
     p_analyze = subparsers.add_parser("analyze", help="Score every unit (JSON), with an optional hypothetical selection.")

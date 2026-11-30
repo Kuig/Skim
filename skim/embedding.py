@@ -27,24 +27,29 @@ text.
 A model without a profile in the settings gets no prefixes and the context the
 provider reports for it (Ollama reads it from the model file), capped at
 ``max_reported_context``, or a conservative default when the provider cannot
-say.
+say (see :meth:`~skim.settings.EmbeddingSettings.effective_profile`).
+
+Any failure of the provider other than a context overflow (server down,
+unknown model, timeout) is raised as
+:class:`~skim.errors.EmbeddingProviderError`, so callers catch one family.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import math
-from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 from unified_ai_client import ContextLengthError
 
-from skim.errors import EmbeddingContextError, ParameterError, SkimError
+from skim.errors import EmbeddingContextError, EmbeddingProviderError, ParameterError, SkimError
 from skim.logger import log_ai, log_warning
+from skim.serialization import known_fields, sidecar_path
 from skim.settings import EmbeddingSettings, ModelProfile
 from skim.tokens import TokenEstimator
+from skim.vector_ops import weighted_direction
 
 __all__ = [
     "EmbeddingClient",
@@ -52,8 +57,12 @@ __all__ = [
     "Embedder",
     "EmbeddingOutcome",
     "EmbeddingCacheFile",
+    "apply_to_client",
     "cache_path_for",
+    "listed_name",
 ]
+
+_T = TypeVar("_T")
 
 _MAX_SPLIT_DEPTH = 8
 _MIN_CHUNK_CHARS = 16
@@ -104,20 +113,61 @@ class UacEmbeddingClient:
         return get_embedding(self.provider, self.model, text, extra_options=extra_options or None)
 
     def context_length(self) -> tuple[int | None, str]:
-        """Look the model up with ``list_models()``; a bare name also matches its ``:latest`` tag."""
+        """Look the model up with ``list_models()`` (see :func:`listed_name`)."""
         from unified_ai_client import list_models
 
         try:
             models = list_models(self.provider)
         except Exception as exc:  # any failure only means the context stays unknown
             return None, f"the models of '{self.provider}' could not be listed: {exc or type(exc).__name__}"
-        names = {self.model, f"{self.model}:latest"}
-        for info in models:
-            if info.id in names:
-                if info.context_length:
-                    return info.context_length, ""
-                return None, f"'{self.provider}' does not report its context"
-        return None, f"'{self.provider}' does not list it"
+        contexts = {info.id: info.context_length for info in models}
+        name = listed_name(contexts, self.model)
+        if name is None:
+            return None, f"'{self.provider}' does not list it"
+        if contexts[name]:
+            return contexts[name], ""
+        return None, f"'{self.provider}' does not report its context"
+
+
+def listed_name(available: Iterable[str], model: str) -> str | None:
+    """The name under which a provider lists a model: the name itself, else ``<name>:latest``; ``None`` if absent."""
+    names = set(available)
+    for candidate in (model, f"{model}:latest"):
+        if candidate in names:
+            return candidate
+    return None
+
+
+_applied: tuple[Any, ...] | None = None
+
+
+def apply_to_client(settings: EmbeddingSettings) -> None:
+    """Register the provider endpoint and timeout with UnifiedAiClient.
+
+    Only ``url`` and ``timeout`` are registered, and only when set: they are
+    provider-wide, and leaving them unset keeps whatever the host process
+    registered. Model options (device, ``keep_alive``, ``num_ctx``) are never
+    registered, because the client would also apply them to chat models; they
+    travel with each embedding request instead. Registration happens at most
+    once per distinct value.
+
+    Args:
+        settings: The embedding settings in force.
+    """
+    global _applied
+    current = (settings.provider, settings.url, settings.timeout)
+    if current == _applied:
+        return
+    options: dict[str, Any] = {}
+    if settings.url is not None:
+        options["url"] = settings.url
+    if settings.timeout is not None:
+        options["timeout"] = settings.timeout
+    if options:
+        from unified_ai_client import configure_provider
+
+        configure_provider(settings.provider, **options)
+    _applied = current
 
 
 @dataclass
@@ -142,36 +192,30 @@ class Embedder:
 
     Args:
         settings: Embedding settings.
-        client: The client to call; defaults to UnifiedAiClient.
+        client: The client to call; defaults to UnifiedAiClient, with the
+            settings' endpoint and timeout registered (:func:`apply_to_client`).
     """
 
     def __init__(self, settings: EmbeddingSettings, client: EmbeddingClient | None = None) -> None:
         self.settings = settings
+        if client is None:
+            apply_to_client(settings)
+            client = UacEmbeddingClient(settings.provider, settings.model)
+        self.client: EmbeddingClient = client
+        _profile, found = settings.profile()
+        reported, reason = (None, "") if found else self.client.context_length()
+        self.reported_context: int | None = reported
         self.profile: ModelProfile
-        self.profile, self.profile_found = settings.profile()
-        self.client: EmbeddingClient = client or UacEmbeddingClient(settings.provider, settings.model)
-        self.reported_context: int | None = None
-        self.context_note = ""
-        if not self.profile_found:
-            self.reported_context, self.context_note = self.client.context_length()
-            if self.reported_context:
-                context = min(self.reported_context, settings.max_reported_context)
-                self.profile = replace(self.profile, context_tokens=context)
+        self.profile, self._profile_note = settings.effective_profile(None, reported, reason)
+
+    @property
+    def profile_found(self) -> bool:
+        """Whether the model has a profile in the settings."""
+        return self._profile_note is None
 
     def profile_warning(self) -> str | None:
         """Report line for a model without a profile, ``None`` when it has one."""
-        if self.profile_found:
-            return None
-        name = self.settings.model
-        if self.reported_context:
-            context = self.profile.context_tokens
-            source = f"as reported by '{self.settings.provider}'"
-            if self.reported_context > context:
-                source = (f"'{self.settings.provider}' reports {self.reported_context}, capped by "
-                          "embedding.max_reported_context")
-            return f"No profile for embedding model '{name}': no prefixes, context of {context} tokens ({source})."
-        return (f"No profile for embedding model '{name}': no prefixes, context assumed "
-                f"{self.profile.context_tokens} tokens ({self.context_note}).")
+        return self._profile_note
 
     @property
     def device(self) -> str:
@@ -229,40 +273,23 @@ class Embedder:
                 is ``error``, or a piece cannot be made small enough.
         """
         labels = list(ids) if ids is not None else list(range(len(texts)))
-        prefix = self.profile.document_prefix
-        prefixed = [prefix + text for text in texts]
-        vectors: list[list[float] | None] = [None] * len(texts)
-        options = self.request_options()
-        limit = self.settings.isolate_ratio * self.profile.context_tokens
-        isolated = [i for i, text in enumerate(prefixed) if estimator.count(text) > limit]
-        isolated_set = set(isolated)
-        regular = [i for i in range(len(texts)) if i not in isolated_set]
-        size = self.settings.batch_size
-        batches = [regular[k:k + size] for k in range(0, len(regular), size)] + [[i] for i in isolated]
-        if texts:
-            log_ai(f"Embedding {len(texts)} units with {self.settings.model} in {len(batches)} requests")
-        oversize: list[int] = []
-        for batch in batches:
-            oversize.extend(self._send_batch(batch, prefixed, vectors, options))
+        context = self.profile.context_tokens
+        vectors, oversize = self._embed_all(texts, estimator, "units", isolate_long=True)
+        if oversize and self.settings.oversize_policy == "error":
+            raise EmbeddingContextError([labels[i] for i in oversize], context)
         outcome = EmbeddingOutcome(vectors=[])
-        if oversize:
-            oversize.sort()
-            if self.settings.oversize_policy == "error":
-                raise EmbeddingContextError([labels[i] for i in oversize], self.profile.context_tokens)
-            for i in oversize:
-                vector, pieces = self._embed_split(
-                    texts[i], prefix, estimator, lambda t: self._single(t, options), labels[i]
-                )
-                vectors[i] = vector
-                message = (
-                    f"Unit {labels[i]} exceeds the embedding context of {self.profile.context_tokens} "
-                    f"tokens; it was embedded in {pieces} pieces and averaged (the text is not cut)."
-                )
-                outcome.warnings.append(message)
-                outcome.split_positions.append(i)
-                log_warning(message)
-        outcome.vectors = [_checked(v) for v in vectors]
-        _check_dimensions(outcome.vectors)
+        for i in oversize:
+            label = labels[i]
+            vectors[i], pieces = self._embed_split(
+                texts[i], self.profile.document_prefix, estimator, self._single,
+                lambda label=label: EmbeddingContextError([label], context),
+            )
+            message = (f"Unit {label} exceeds the embedding context of {context} tokens; it was embedded "
+                       f"in {pieces} pieces and averaged (the text is not cut).")
+            outcome.warnings.append(message)
+            outcome.split_positions.append(i)
+            log_warning(message)
+        outcome.vectors = _complete(vectors)
         return outcome
 
     def embed_query(self, query: str, estimator: TokenEstimator) -> list[float]:
@@ -275,16 +302,15 @@ class Embedder:
         Returns:
             The raw query vector.
         """
-        options = self.request_options()
         prefix = self.profile.query_prefix
         log_ai(f"Embedding the query with {self.settings.model}")
         try:
-            return _checked(self.client.embed_one(prefix + query, options))
+            return self._one(prefix + query)
         except ContextLengthError:
             if self.settings.oversize_policy == "error":
                 raise _query_too_long(self.profile.context_tokens) from None
         vector, _pieces = self._embed_split(
-            query, prefix, estimator, lambda t: _checked(self.client.embed_one(t, options)), "query"
+            query, prefix, estimator, self._one, lambda: _query_too_long(self.profile.context_tokens)
         )
         return vector
 
@@ -302,29 +328,64 @@ class Embedder:
         Returns:
             One raw vector per text, in order.
         """
-        prefix = self.profile.document_prefix
-        prefixed = [prefix + text for text in texts]
+        context = self.profile.context_tokens
+        vectors, oversize = self._embed_all(texts, estimator, "passages", isolate_long=False)
+        for i in oversize:
+            vectors[i], _pieces = self._embed_split(
+                texts[i], self.profile.document_prefix, estimator, self._single,
+                lambda: SkimError(f"A section text cannot be embedded within the embedding context of {context} "
+                                  "tokens, even in small pieces."),
+            )
+        return _complete(vectors)
+
+    def _embed_all(
+        self, texts: Sequence[str], estimator: TokenEstimator, noun: str, *, isolate_long: bool,
+    ) -> tuple[list[list[float] | None], list[int]]:
+        """Embed texts with the document prefix in batches of ``batch_size``.
+
+        Texts longer than ``isolate_ratio`` of the context are sent alone when
+        ``isolate_long``, or left out for the caller to split otherwise.
+
+        Returns:
+            The vectors (``None`` where a text did not fit), and the positions
+            of the texts that did not fit, in order.
+        """
+        prefixed = [self.profile.document_prefix + text for text in texts]
         vectors: list[list[float] | None] = [None] * len(texts)
         options = self.request_options()
         limit = self.settings.isolate_ratio * self.profile.context_tokens
         long_ones = [i for i, text in enumerate(prefixed) if estimator.count(text) > limit]
-        regular = [i for i in range(len(texts)) if i not in set(long_ones)]
+        long_set = set(long_ones)
+        regular = [i for i in range(len(texts)) if i not in long_set]
         size = self.settings.batch_size
+        batches = [regular[k:k + size] for k in range(0, len(regular), size)]
+        oversize: list[int] = []
+        if isolate_long:
+            batches += [[i] for i in long_ones]
+        else:
+            oversize.extend(long_ones)
         if texts:
-            log_ai(f"Embedding {len(texts)} passages with {self.settings.model}")
-        oversize: list[int] = list(long_ones)
-        for start in range(0, len(regular), size):
-            oversize.extend(self._send_batch(regular[start:start + size], prefixed, vectors, options))
-        for i in sorted(oversize):
-            vectors[i], _pieces = self._embed_split(
-                texts[i], prefix, estimator, lambda t: self._single(t, options), f"passage {i}"
-            )
-        result = [_checked(v) for v in vectors]
-        _check_dimensions(result)
-        return result
+            log_ai(f"Embedding {len(texts)} {noun} with {self.settings.model} in {len(batches)} requests")
+        for batch in batches:
+            oversize.extend(self._send_batch(batch, prefixed, vectors, options))
+        return vectors, sorted(oversize)
 
-    def _single(self, text: str, options: dict[str, Any]) -> list[float]:
-        result = self.client.embed_batch([text], options)
+    def _request(self, call: Callable[[], _T]) -> _T:
+        """Run one client call; failures other than a context overflow become :class:`EmbeddingProviderError`."""
+        try:
+            return call()
+        except (SkimError, ContextLengthError):
+            raise
+        except Exception as exc:
+            raise EmbeddingProviderError(self.settings.provider, self.settings.model, exc) from exc
+
+    def _one(self, text: str) -> list[float]:
+        options = self.request_options()
+        return _checked(self._request(lambda: self.client.embed_one(text, options)))
+
+    def _single(self, text: str) -> list[float]:
+        options = self.request_options()
+        result = self._request(lambda: self.client.embed_batch([text], options))
         if len(result) != 1:
             raise SkimError(f"The embedding client returned {len(result)} vectors for 1 text.")
         return _checked(result[0])
@@ -338,13 +399,13 @@ class Embedder:
     ) -> list[int]:
         texts = [prefixed[i] for i in batch]
         try:
-            result = self.client.embed_batch(texts, options)
+            result = self._request(lambda: self.client.embed_batch(texts, options))
         except ContextLengthError as exc:
             suspects = [batch[k] for k in exc.indices if 0 <= k < len(batch)] or list(batch)
             culprits: list[int] = []
             for i in suspects:
                 try:
-                    vectors[i] = self._single(prefixed[i], options)
+                    vectors[i] = self._single(prefixed[i])
                 except ContextLengthError:
                     culprits.append(i)
             return culprits
@@ -360,40 +421,37 @@ class Embedder:
         prefix: str,
         estimator: TokenEstimator,
         embed: Callable[[str], list[float]],
-        label: object,
+        too_long: Callable[[], SkimError],
     ) -> tuple[list[float], int]:
+        """Embed ``text`` in chunks of about half the context; the length-weighted mean direction.
+
+        ``too_long`` builds the error raised when a chunk still overflows
+        after halving it as far as allowed.
+        """
         target_tokens = max(1, self.profile.context_tokens // 2)
         target_chars = max(_MIN_CHUNK_CHARS, estimator.to_chars(target_tokens) - len(prefix))
         pieces: list[tuple[list[float], int]] = []
         for chunk in _chunk_text(text, target_chars):
-            pieces.extend(self._embed_piece(chunk, prefix, embed, label, 0))
-        dims = len(pieces[0][0])
-        total = [0.0] * dims
-        for vector, weight in pieces:
-            norm = math.sqrt(sum(x * x for x in vector)) or 1.0
-            for k in range(dims):
-                total[k] += weight * vector[k] / norm
-        norm = math.sqrt(sum(x * x for x in total)) or 1.0
-        return [x / norm for x in total], len(pieces)
+            pieces.extend(self._embed_piece(chunk, prefix, embed, too_long, 0))
+        vector = weighted_direction([v for v, _ in pieces], [w for _, w in pieces], normalize_each=True)
+        return vector, len(pieces)
 
     def _embed_piece(
         self,
         chunk: str,
         prefix: str,
         embed: Callable[[str], list[float]],
-        label: object,
+        too_long: Callable[[], SkimError],
         depth: int,
     ) -> list[tuple[list[float], int]]:
         try:
             return [(embed(prefix + chunk), len(chunk))]
         except ContextLengthError:
             if depth >= _MAX_SPLIT_DEPTH or len(chunk) < 2 * _MIN_CHUNK_CHARS:
-                if isinstance(label, int):
-                    raise EmbeddingContextError([label], self.profile.context_tokens) from None
-                raise _query_too_long(self.profile.context_tokens) from None
+                raise too_long() from None
         left, right = _halve(chunk)
-        return (self._embed_piece(left, prefix, embed, label, depth + 1)
-                + self._embed_piece(right, prefix, embed, label, depth + 1))
+        return (self._embed_piece(left, prefix, embed, too_long, depth + 1)
+                + self._embed_piece(right, prefix, embed, too_long, depth + 1))
 
 
 def _query_too_long(context_tokens: int) -> ParameterError:
@@ -406,10 +464,13 @@ def _checked(vector: list[float] | None) -> list[float]:
     return [float(x) for x in vector]
 
 
-def _check_dimensions(vectors: list[list[float]]) -> None:
-    dims = {len(v) for v in vectors}
+def _complete(vectors: list[list[float] | None]) -> list[list[float]]:
+    """The vectors, all present and of one size."""
+    result = [_checked(v) for v in vectors]
+    dims = {len(v) for v in result}
     if len(dims) > 1:
         raise SkimError(f"The embedding client returned vectors of different sizes: {sorted(dims)}.")
+    return result
 
 
 def _chunk_text(text: str, target_chars: int) -> list[str]:
@@ -441,8 +502,7 @@ def _halve(chunk: str) -> tuple[str, str]:
 
 def cache_path_for(document: str | Path) -> Path:
     """Return the sidecar cache path of a document: ``<name>.skim-embeddings.json``."""
-    path = Path(document)
-    return path.with_name(path.name + ".skim-embeddings.json")
+    return sidecar_path(document, "embeddings")
 
 
 @dataclass
@@ -486,11 +546,7 @@ class EmbeddingCacheFile:
         if not isinstance(data, dict):
             log_warning(f"Ignoring malformed embedding cache {path}")
             return None
-        known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
-        unknown = sorted(set(data) - set(known))
-        if unknown:
-            log_warning(f"Ignoring unknown keys in {path}: {', '.join(unknown)}")
-        return cls(**known)
+        return cls(**known_fields(cls, data, str(path)))
 
     def save(self, path: str | Path) -> None:
         """Write the cache file.

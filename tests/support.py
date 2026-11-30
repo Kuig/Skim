@@ -89,9 +89,10 @@ def with_focus(focus=None, query: str | None = None):
 
 
 def scores_for(analysis, params, query: str | None = None, focus=None):
-    """``compute_scores`` under ``focus`` (see :func:`with_focus`)."""
+    """``compute_scores`` under ``focus`` (see :func:`with_focus`); a blank query counts as none, as in the API."""
     from skim.scoring import compute_scores
 
+    query = (query or "").strip() or None
     with with_focus(focus, query):
         return compute_scores(analysis, params, query)
 
@@ -103,8 +104,9 @@ def run_selection(text: str, params=None, query: str | None = None, explicit: di
     A length budget is resolved as :func:`skim.api.condense` does; ``focus``
     replaces the built-in focus of the call (see :func:`with_focus`).
     """
+    from dataclasses import replace
+
     from fake_embedder import FakeEmbeddingClient
-    from skim.layout import Layout, choose_marker_style
     from skim.models import SelectionParams
     from skim.selection import select
 
@@ -114,8 +116,7 @@ def run_selection(text: str, params=None, query: str | None = None, explicit: di
                             implementation=implementation, settings=settings)
     params.validate()
     scores = scores_for(analysis, params, query, focus)
-    real = [analysis.real_section_of(i) for i in range(len(analysis.document.units))]
-    layout = Layout(analysis.document, analysis.estimator, real, choose_marker_style(text))
+    layout = analysis.layout()
     resolved = settings.resolve_budget(budget or params.budget, analysis.model, bool(query and query.strip()))
-    outcome = select(analysis, scores, params, layout, resolved)
+    outcome = select(analysis, scores, replace(params, budget=resolved), layout)
     return analysis, scores, layout, outcome

@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from skim import subunits
+from skim.markdown_text import build_embed_text
 from skim.subunits import coverage_pieces
 from skim.tokens import TokenEstimator
 
@@ -39,9 +40,13 @@ class TablePiecesTest(unittest.TestCase):
         self.assertEqual(pieces_of("table", TABLE, EST, 40), [])
         self.assertEqual(pieces_of("table", "| a |", EST, 1), [])
 
-    def test_quoted_table(self) -> None:
-        quoted = "".join("> " + line + "\n" for line in TABLE.splitlines())
-        self.assertEqual(pieces_of("table", quoted, EST, 7), pieces_of("table", TABLE, EST, 7))
+    def test_pieces_read_the_text_the_block_is_embedded_from(self) -> None:
+        # Quote-like prompts (a Python session, a diff) are content of the block: its pieces keep
+        # them exactly as the block's own embedding text does.
+        code = "```\n" + "".join(f">>> value_{i} = compute(argument_{i})\n" for i in range(6)) + "```"
+        pieces = pieces_of("code", code, EST, 12)
+        self.assertGreater(len(pieces), 1)
+        self.assertEqual(" ".join(pieces), build_embed_text("code", code))
 
 
 class CodePiecesTest(unittest.TestCase):

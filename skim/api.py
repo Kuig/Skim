@@ -4,21 +4,24 @@ Every interface (CLI, MCP, GUI) goes through these functions, so they all
 produce the same results for the same input. The expensive analysis
 (embeddings) can be passed in, or kept in an :class:`AnalysisCache`, so that
 changing selection parameters never embeds the document again.
+
+The functions log nothing while they select: the interfaces report what they
+need from the result.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from collections import OrderedDict
 from collections.abc import Iterable
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from skim.analysis import AnalysisData, prepare_analysis
 from skim.embedding import EmbeddingClient
 from skim.errors import ParameterError
-from skim.layout import Layout, choose_marker_style
-from skim.logger import log_metric, log_success
+from skim.layout import Layout
 from skim.models import (
     AnalyzeResult,
     BudgetSpec,
@@ -31,12 +34,11 @@ from skim.models import (
 )
 from skim.rendering import build_groups, render
 from skim.scoring import Scores, compute_scores
-from skim.selection import SelectionOutcome, full_order, select
+from skim.selection import SelectionOutcome, select
 from skim.settings import SkimSettings
 from skim.store import ResultStore, StoredResult
 
 __all__ = [
-    "DEFAULT_BUDGET",
     "AnalysisCache",
     "load_source",
     "build_params",
@@ -47,22 +49,28 @@ __all__ = [
     "default_store",
 ]
 
-DEFAULT_BUDGET = BudgetSpec(length="medium")
-"""Budget used when neither the call nor the settings name one."""
-
 _STORE: ResultStore | None = None
+_STORE_LOCK = threading.Lock()
 
 
-def default_store(settings: SkimSettings | None = None) -> ResultStore:
-    """The process-wide result store used when no store is passed."""
+def default_store() -> ResultStore:
+    """The process-wide result store used when no store is passed.
+
+    It is created on first use from the ``state`` section of ``config.json``
+    (or the defaults) and kept for the life of the process.
+    """
     global _STORE
-    if _STORE is None:
-        _STORE = ResultStore((settings or SkimSettings()).state.max_results)
-    return _STORE
+    with _STORE_LOCK:
+        if _STORE is None:
+            _STORE = ResultStore.from_settings(SkimSettings.load())
+        return _STORE
 
 
 class AnalysisCache:
     """Bounded cache of analyses keyed by text, format, language and embedding settings.
+
+    Safe to share between threads: a document asked for by two calls at once
+    is analysed once, the second call waiting for the first.
 
     Args:
         max_entries: Analyses kept; the oldest go first.
@@ -71,9 +79,12 @@ class AnalysisCache:
     def __init__(self, max_entries: int = 8) -> None:
         self.max_entries = max_entries
         self._entries: OrderedDict[str, AnalysisData] = OrderedDict()
+        self._lock = threading.Lock()
+        self._pending: dict[str, threading.Lock] = {}
 
     def __len__(self) -> int:
-        return len(self._entries)
+        with self._lock:
+            return len(self._entries)
 
     def get_or_create(
         self,
@@ -92,37 +103,59 @@ class AnalysisCache:
              {k: asdict(v) for k, v in settings.languages.items()}],
             ensure_ascii=False, sort_keys=True, default=str,
         ).encode("utf-8")).hexdigest()
-        if key in self._entries:
+        with self._lock:
+            cached = self._lookup(key)
+            if cached is not None:
+                return cached
+            key_lock = self._pending.setdefault(key, threading.Lock())
+        with key_lock:
+            with self._lock:
+                cached = self._lookup(key)
+            if cached is not None:
+                return cached
+            try:
+                analysis = prepare_analysis(text, settings, input_format=input_format, language=language,
+                                            source_path=source_path, client=client)
+            finally:
+                with self._lock:
+                    self._pending.pop(key, None)
+            with self._lock:
+                self._entries[key] = analysis
+                while len(self._entries) > self.max_entries:
+                    self._entries.popitem(last=False)
+            return analysis
+
+    def _lookup(self, key: str) -> AnalysisData | None:
+        analysis = self._entries.get(key)
+        if analysis is not None:
             self._entries.move_to_end(key)
-            return self._entries[key]
-        analysis = prepare_analysis(
-            text, settings, input_format=input_format, language=language, source_path=source_path, client=client
-        )
-        self._entries[key] = analysis
-        while len(self._entries) > self.max_entries:
-            self._entries.popitem(last=False)
         return analysis
 
 
 def load_source(text: str | None = None, path: str | Path | None = None) -> tuple[str, Path | None]:
     """Return the document text from exactly one of ``text`` and ``path``.
 
+    A file is read as UTF-8 exactly as it is: line endings are not translated,
+    so offsets in results point into the file's own text.
+
     Raises:
-        ParameterError: Both or neither are given.
-        FileNotFoundError: ``path`` does not exist.
+        ParameterError: Both or neither are given, or the file does not exist
+            or cannot be read as UTF-8 text.
     """
     if (text is None) == (path is None):
         raise ParameterError("Give exactly one of text and path.")
-    if path is not None:
-        file_path = Path(path)
-        if not file_path.is_file():
-            raise FileNotFoundError(f"Input file not found: {file_path}")
-        return file_path.read_text(encoding="utf-8"), file_path
-    return text, None  # type: ignore[return-value]
-
-
-def _has_query(query: str | None) -> bool:
-    return bool(query and query.strip())
+    if path is None:
+        return text, None  # type: ignore[return-value]
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise ParameterError(f"Input file not found: {file_path}")
+    try:
+        with open(file_path, encoding="utf-8", newline="") as handle:
+            return handle.read(), file_path
+    except UnicodeDecodeError as exc:
+        raise ParameterError(f"Input file {file_path} is not UTF-8 text: {exc}") from exc
+    except OSError as exc:
+        raise ParameterError(f"Input file {file_path} cannot be read: {exc}") from exc
 
 
 def build_params(
@@ -138,56 +171,98 @@ def build_params(
     """Selection parameters: the settings' defaults with the given values on top.
 
     The defaults are the settings' ``selection`` section, the same for every
-    model and call. A budget given here (a ``length`` preset or a value)
-    replaces the default budget entirely, so only one budget mode is ever in
-    force; a preset is resolved per model and per call when the selection
-    runs. ``atomic_policies`` entries are merged over the defaults. ``None``
-    leaves a value at its default.
+    model and call. The budget is the one given here (a ``length`` preset or
+    a value), or empty: :func:`condense` then applies the settings' budget,
+    and :func:`analyze` makes no selection. ``atomic_policies`` entries are
+    merged over the defaults. ``None`` leaves a value at its default.
+
+    Args:
+        settings: Settings; defaults to ``config.json`` or built-in defaults,
+            like :func:`condense`.
     """
-    params = (settings or SkimSettings()).selection_defaults()
+    params = (settings or SkimSettings.load()).selection_defaults()
+    params.budget = BudgetSpec(length=length, ratio=ratio, max_tokens=max_tokens, min_coverage=min_coverage)
     if lexical_weight is not None:
         params.lexical_weight = lexical_weight
-    if any(v is not None for v in (length, ratio, max_tokens, min_coverage)):
-        params.budget = BudgetSpec(length=length, ratio=ratio, max_tokens=max_tokens, min_coverage=min_coverage)
     if atomic_policies:
         params.atomic_policies.update(atomic_policies)
     return params
 
 
-def _effective(
-    params: SelectionParams, settings: SkimSettings, query: str | None, model: str,
-) -> tuple[SelectionParams, str | None]:
-    """The parameters with the budget resolved, and the length preset it came from."""
-    budget = next((b for b in (params.budget, settings.selection.budget) if b.mode), DEFAULT_BUDGET)
-    length = budget.length
-    resolved = settings.resolve_budget(budget, model, _has_query(query))
-    return replace(params, budget=resolved, atomic_policies=dict(params.atomic_policies)), length
+def _clean_query(query: str | None) -> str | None:
+    """The query without surrounding whitespace; ``None`` when there is none."""
+    return (query or "").strip() or None
+
+
+@dataclass
+class _Run:
+    """One call's resolved inputs, shared by :func:`condense` and :func:`analyze`."""
+
+    analysis: AnalysisData
+    params: SelectionParams
+    preset: str | None
+    query: str | None
+    scores: Scores
+    layout: Layout
+
+
+def _prepare(
+    text: str | None,
+    path: str | Path | None,
+    query: str | None,
+    params: SelectionParams | None,
+    settings: SkimSettings | None,
+    language: str | None,
+    input_format: str | None,
+    analysis: AnalysisData | None,
+    cache: AnalysisCache | None,
+    client: EmbeddingClient | None,
+    *,
+    budget_required: bool,
+) -> _Run:
+    """Validate, analyse (or reuse the analysis), resolve the budget and score.
+
+    With ``budget_required`` an empty budget becomes the settings' one (else
+    the default length); without it an empty budget stays empty.
+    """
+    settings = settings or SkimSettings.load()
+    base = params or build_params(settings)
+    base.validate()
+    query = _clean_query(query)
+    if analysis is not None:
+        given = {"text": text, "path": path, "language": language, "input_format": input_format,
+                 "cache": cache, "client": client}
+        extra = [name for name, value in given.items() if value is not None]
+        if extra:
+            raise ParameterError(f"A ready analysis already fixes the document: do not also give {', '.join(extra)}.")
+    else:
+        analysis = _analysis_for(text, path, settings, cache, input_format, language, client)
+    preset: str | None = None
+    budget = BudgetSpec()
+    if budget_required or base.budget.mode is not None:
+        requested = settings.requested_budget(base.budget)
+        preset = requested.length
+        budget = settings.resolve_budget(requested, analysis.model, query is not None)
+    effective = replace(base, budget=budget, atomic_policies=dict(base.atomic_policies))
+    scores = compute_scores(analysis, effective, query)
+    return _Run(analysis, effective, preset, query, scores, analysis.layout())
 
 
 def _analysis_for(
     text: str | None,
     path: str | Path | None,
     settings: SkimSettings,
-    analysis: AnalysisData | None,
     cache: AnalysisCache | None,
     input_format: str | None,
     language: str | None,
     client: EmbeddingClient | None,
 ) -> AnalysisData:
-    if analysis is not None:
-        return analysis
     source, source_path = load_source(text, path)
     if cache is not None:
         return cache.get_or_create(source, settings, input_format=input_format, language=language,
                                    source_path=source_path, client=client)
     return prepare_analysis(source, settings, input_format=input_format, language=language,
                             source_path=source_path, client=client)
-
-
-def _layout(analysis: AnalysisData) -> Layout:
-    doc = analysis.document
-    real = [analysis.real_section_of(i) for i in range(len(doc.units))]
-    return Layout(doc, analysis.estimator, real, choose_marker_style(doc.text))
 
 
 def condense(
@@ -207,53 +282,52 @@ def condense(
     """Condense a document by selecting units of the original.
 
     Args:
-        text: The document text (or give ``path``, or ``analysis``).
+        text: The document text. Give exactly one of ``text``, ``path`` and
+            ``analysis``.
         path: File holding the document; ``.txt`` is read as plain text.
         query: Optional query. With a query the selection concentrates on the
-            passages about it, and a length preset becomes a ceiling.
-        params: Selection parameters; defaults to the settings' ones.
+            passages about it, and a length preset becomes a ceiling. A blank
+            query counts as none.
+        params: Selection parameters; defaults to the settings' ones. An empty
+            budget means the settings' budget, else the ``medium`` length.
         settings: Settings; defaults to ``config.json`` or built-in defaults.
         language: Language code; detected when ``None``.
         input_format: ``"markdown"`` or ``"text"``; inferred when ``None``.
         analysis: A ready analysis of the document, reused without embedding.
+            It fixes the document, so ``text``, ``path``, ``language``,
+            ``input_format``, ``cache`` and ``client`` must not be given with it.
         cache: Analysis cache to look up or fill.
         store: Where to keep the result for ``expand``; defaults to the
-            process-wide store.
+            process-wide store (:func:`default_store`).
         client: Embedding client; defaults to UnifiedAiClient.
 
     Returns:
         The condensed text with markers and the structured result.
 
     Raises:
-        ParameterError: Invalid or contradictory parameters.
+        ParameterError: Invalid or contradictory parameters, or an input
+            file that cannot be read.
         BudgetTooSmallError: The ceiling is below what headings, kept blocks
             and markers need; the error carries the minimum.
+        EmbeddingProviderError: The embedding provider failed.
     """
-    settings = settings or SkimSettings.load()
-    base = params or build_params(settings)
-    base.validate()
-    analysis = _analysis_for(text, path, settings, analysis, cache, input_format, language, client)
-    params, length = _effective(base, settings, query, analysis.model)
-    scores = compute_scores(analysis, params, query)
-    layout = _layout(analysis)
-    outcome = select(analysis, scores, params, layout, params.budget)
-    groups = build_groups(layout, outcome.kept, outcome.residual)
-    rendered = render(analysis.document.text, groups)
-    report = _report(analysis, scores, outcome, layout, params, query, rendered, has_selection=True, preset=length)
+    run = _prepare(text, path, query, params, settings, language, input_format, analysis, cache, client,
+                   budget_required=True)
+    original = run.analysis.document.text
+    outcome = select(run.analysis, run.scores, run.params, run.layout)
+    groups = build_groups(run.layout, outcome.kept, outcome.residual)
+    rendered = render(original, groups)
     result = SkimResult(
-        result_id=_result_id(analysis, params, query),
+        result_id=_result_id(run, groups),
         text=rendered,
-        units=_unit_records(analysis, scores, outcome, groups),
+        units=_unit_records(run, outcome, groups),
         groups=groups,
-        sections=_section_records(analysis),
-        report=report,
+        sections=_section_records(run.analysis),
+        report=_report(run, outcome, len(rendered), has_selection=True),
+        original=original,
     )
-    target = store if store is not None else default_store(settings)
-    source = str(analysis.source_path) if analysis.source_path else None
-    target.put(StoredResult(result.result_id, analysis.document.text, groups, source), sidecar=settings.state.sidecar)
-    log_metric(f"{report.original_tokens} -> {report.result_tokens} estimated tokens "
-               f"(ratio {report.ratio:.2f}, coverage {report.coverage:.2f})")
-    log_success(f"Condensed into result {result.result_id} with {len(groups)} cut groups")
+    source = str(run.analysis.source_path) if run.analysis.source_path else None
+    (store if store is not None else default_store()).put(StoredResult(result.result_id, original, groups, source))
     return result
 
 
@@ -263,7 +337,6 @@ def analyze(
     path: str | Path | None = None,
     query: str | None = None,
     params: SelectionParams | None = None,
-    budget: BudgetSpec | None = None,
     settings: SkimSettings | None = None,
     language: str | None = None,
     input_format: str | None = None,
@@ -273,54 +346,47 @@ def analyze(
 ) -> AnalyzeResult:
     """Score every unit without producing a condensed text.
 
-    Without ``budget`` every unit is reported as kept; the scores (coverage,
-    adherence, combined, rank) come from the full greedy order. With a budget
-    the records also carry the hypothetical selection, its groups and
-    residuals, identical to what :func:`condense` would produce.
+    With an empty budget in ``params`` (the default) every unit is reported
+    as kept; the scores (coverage gain, adherence, combined, rank) come from
+    the full greedy order. With a budget the records also carry the
+    hypothetical selection, its groups and residuals, identical to what
+    :func:`condense` would produce.
 
     Args:
-        text: The document text (or give ``path``, or ``analysis``).
+        text: The document text. Give exactly one of ``text``, ``path`` and
+            ``analysis``.
         path: File holding the document.
-        query: Optional query.
-        params: Selection parameters; their budget is ignored, ``budget``
-            decides.
-        budget: Budget of the hypothetical selection, or ``None``.
+        query: Optional query; a blank one counts as none.
+        params: Selection parameters; their budget, if any, is the
+            hypothetical selection's.
         settings: Settings.
         language: Language code; detected when ``None``.
         input_format: ``"markdown"`` or ``"text"``.
-        analysis: A ready analysis.
+        analysis: A ready analysis; it excludes the same arguments as in
+            :func:`condense`.
         cache: Analysis cache.
         client: Embedding client.
 
     Returns:
         Scores of every unit, and the hypothetical selection if a budget was
         given.
+
+    Raises:
+        ParameterError: Invalid or contradictory parameters, or an input
+            file that cannot be read.
+        BudgetTooSmallError: The budget's ceiling cannot be met.
+        EmbeddingProviderError: The embedding provider failed.
     """
-    settings = settings or SkimSettings.load()
-    base = params or build_params(settings)
-    if budget is not None and budget.mode is not None:
-        base = replace(base, budget=budget)
-    base.validate()
-    analysis = _analysis_for(text, path, settings, analysis, cache, input_format, language, client)
-    params, length = _effective(base, settings, query, analysis.model)
-    scores = compute_scores(analysis, params, query)
-    layout = _layout(analysis)
-    has_selection = budget is not None and budget.mode is not None
-    if has_selection:
-        outcome = select(analysis, scores, params, layout, params.budget)
-        groups = build_groups(layout, outcome.kept, outcome.residual)
-        rendered_length = len(render(analysis.document.text, groups))
-    else:
-        outcome = _no_selection(analysis, scores, params, layout)
-        groups = []
-        rendered_length = len(analysis.document.text)
-    report = _report(analysis, scores, outcome, layout, params, query, None, has_selection, rendered_length,
-                     preset=length if has_selection else None)
+    run = _prepare(text, path, query, params, settings, language, input_format, analysis, cache, client,
+                   budget_required=False)
+    outcome = select(run.analysis, run.scores, run.params, run.layout)
+    has_selection = outcome.budget_mode != "none"
+    groups = build_groups(run.layout, outcome.kept, outcome.residual) if has_selection else []
     return AnalyzeResult(
-        units=_unit_records(analysis, scores, outcome, groups),
+        units=_unit_records(run, outcome, groups),
         groups=groups,
-        sections=_section_records(analysis),
-        report=report,
+        sections=_section_records(run.analysis),
+        report=_report(run, outcome, run.layout.rendered_length(outcome.kept), has_selection),
         has_selection=has_selection,
     )
 
@@ -359,6 +425,9 @@ def render_partial(
 ) -> str:
     """A result's text with some groups expanded and the other markers unchanged.
 
+    With the :class:`~skim.models.SkimResult` at hand, its own
+    :meth:`~skim.models.SkimResult.render` does the same without a store.
+
     Args:
         result_id: Identifier returned by :func:`condense`.
         expanded: Groups to show as original text.
@@ -375,35 +444,28 @@ def render_partial(
 # ── Assembly ───────────────────────────────────────────────────────────────────
 
 
-def _no_selection(analysis: AnalysisData, scores: Scores, params: SelectionParams, layout: Layout) -> SelectionOutcome:
-    n = len(analysis.document.units)
-    steps, initial_gain = full_order(analysis, scores, params, layout)
-    rank: list[int | None] = [None] * n
-    coverage_gain = list(initial_gain)
-    combined = [0.0] * n
-    for position, step in enumerate(steps, start=1):
-        rank[step.unit_id] = position
-        coverage_gain[step.unit_id] = step.gain
-        combined[step.unit_id] = step.ratio
-    return SelectionOutcome(
-        kept=[True] * n, rank=rank, coverage_gain=coverage_gain, combined=combined,
-        residual=[0.0] * n, covered_by=[None] * n, coverage=1.0, budget_mode="none", budget_value=0.0,
-        budget_tokens=None, unchanged=True, steps=steps,
-    )
+def _result_id(run: _Run, groups: list[CutGroup]) -> str:
+    """Identifier of a result: the same input, settings and parameters give the same id.
 
-
-def _result_id(analysis: AnalysisData, params: SelectionParams, query: str | None) -> str:
-    payload = json.dumps([analysis.embedding_key, asdict(params), (query or "").strip(),
-                          analysis.backend.name], sort_keys=True, ensure_ascii=False)
+    Besides the embedded texts and the parameters it covers what the
+    selection produced (the language and every group's place and marker), so
+    two results that differ in anything ``expand`` would return never share
+    an id.
+    """
+    analysis = run.analysis
+    payload = json.dumps([
+        analysis.embedding_key, asdict(run.params), run.query or "", analysis.backend.name,
+        analysis.document.language, [[g.start, g.end, g.marker] for g in groups],
+    ], sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def _unit_records(analysis: AnalysisData, scores: Scores, outcome: SelectionOutcome, groups: list[CutGroup]) -> list[UnitRecord]:
-    doc = analysis.document
+def _unit_records(run: _Run, outcome: SelectionOutcome, groups: list[CutGroup]) -> list[UnitRecord]:
+    doc = run.analysis.document
+    scores = run.scores
     group_of: dict[int, int] = {u: g.id for g in groups for u in g.unit_ids}
-    records = []
-    for unit in doc.units:
-        records.append(UnitRecord(
+    return [
+        UnitRecord(
             id=unit.id,
             kind=unit.kind,
             start=unit.start,
@@ -415,15 +477,16 @@ def _unit_records(analysis: AnalysisData, scores: Scores, outcome: SelectionOutc
             kept=outcome.kept[unit.id],
             group_id=group_of.get(unit.id),
             weight=scores.weights[unit.id],
-            relevance=scores.relevance[unit.id],
-            coverage=outcome.coverage_gain[unit.id],
+            adherence=scores.adherence[unit.id],
+            coverage_gain=outcome.coverage_gain[unit.id],
             combined=outcome.combined[unit.id],
             rank=outcome.rank[unit.id],
             residual=outcome.residual[unit.id],
             covered_by=outcome.covered_by[unit.id],
             dependent=scores.predecessor[unit.id] is not None,
-        ))
-    return records
+        )
+        for unit in doc.units
+    ]
 
 
 def _section_records(analysis: AnalysisData) -> list[SectionRecord]:
@@ -431,29 +494,19 @@ def _section_records(analysis: AnalysisData) -> list[SectionRecord]:
             for s in analysis.document.sections]
 
 
-def _report(
-    analysis: AnalysisData,
-    scores: Scores,
-    outcome: SelectionOutcome,
-    layout: Layout,
-    params: SelectionParams,
-    query: str | None,
-    rendered: str | None,
-    has_selection: bool,
-    rendered_length: int | None = None,
-    preset: str | None = None,
-) -> Report:
+def _report(run: _Run, outcome: SelectionOutcome, rendered_length: int, has_selection: bool) -> Report:
+    analysis = run.analysis
+    layout = run.layout
     estimator = analysis.estimator
     original_tokens = estimator.count(analysis.document.text)
-    length = len(rendered) if rendered is not None else (rendered_length or 0)
-    result_tokens = estimator.from_chars(length)
+    result_tokens = estimator.from_chars(rendered_length)
     warnings = list(analysis.warnings)
     if layout.style_name != "square":
         warnings.append(f"The original contains '[…#'; markers use {layout.open}…#N · …{layout.close} instead.")
-    if has_selection and outcome.unchanged:
-        warnings.append("The original already fits the budget and is returned unchanged.")
     if not analysis.document.units:
         warnings.append("The document has no selectable units; it is returned unchanged.")
+    elif has_selection and outcome.unchanged:
+        warnings.append("The original already fits the budget and is returned unchanged.")
     return Report(
         original_tokens=original_tokens,
         result_tokens=result_tokens,
@@ -462,11 +515,11 @@ def _report(
         budget_mode=outcome.budget_mode,
         budget_value=outcome.budget_value,
         budget_tokens=outcome.budget_tokens,
-        budget_length=preset,
+        budget_length=run.preset,
         unchanged=outcome.unchanged,
-        query=query.strip() if query else None,
-        theme_mode=scores.theme_mode,
-        params=params,
+        query=run.query,
+        focus=run.scores.focus,
+        params=run.params,
         provider=analysis.provider,
         model=analysis.model,
         device=analysis.device,
@@ -477,4 +530,3 @@ def _report(
         token_estimate=estimator.describe(),
         warnings=warnings,
     )
-

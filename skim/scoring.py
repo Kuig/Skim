@@ -19,11 +19,12 @@ that has one, else the document's. A document without any passage has no
 topic: every cosine is 0, so the weights are uniform.
 
 **Adherence.** ``rel(i)`` is the raw cosine between the unit and its topic
-vector, normalised over all units of the document so that ``tau`` means the
-same thing whatever the model's similarity range: ``zscore`` gives
-``(x - mean) / std``; ``rank`` maps the rank of each unit (ties averaged) to
-the standard normal quantile of ``(rank + 0.5) / n``. A document whose
-cosines are all equal gets 0 everywhere.
+vector, normalised over the coverage universe (every unit except ``drop``
+ones) so that ``tau`` means the same thing whatever the model's similarity
+range: ``zscore`` gives ``(x - mean) / std``; ``rank`` maps the rank of each
+unit (ties averaged) to the standard normal quantile of ``(rank + 0.5) / n``.
+A universe whose cosines are all equal gets 0 everywhere, and ``drop`` units
+get 0: material that is cut anyway never shifts the weights of the rest.
 
 **Weights.** ``w(i) = exp(rel(i) / tau)``, rescaled so that the weights of the
 coverage universe average 1. ``drop`` blocks have weight 0: they are never
@@ -91,10 +92,10 @@ class Scores:
     """Scores of every unit under one set of selection parameters.
 
     Attributes:
-        theme_mode: Topic vector in force (the :class:`Focus` theme).
+        focus: Topic vector in force (the :class:`Focus` theme).
         policy: ``keep``, ``drop`` or ``select`` per unit.
         cosine: Raw cosine between each unit and its topic vector.
-        relevance: Normalised adherence.
+        adherence: Normalised adherence (0 for ``drop``).
         weights: Topic weights (mean 1 over the universe, 0 for ``drop``).
         lexical: Lexical score in [0, 1].
         predecessor: Unit a dependent unit leans on, or ``None``.
@@ -102,14 +103,29 @@ class Scores:
             the selection multiplies by ``lexical_weight``.
     """
 
-    theme_mode: str
+    focus: str
     policy: list[str]
     cosine: list[float]
-    relevance: list[float]
+    adherence: list[float]
     weights: list[float]
     lexical: list[float]
     predecessor: list[int | None]
     bonus: list[float]
+
+    @property
+    def kept(self) -> list[bool]:
+        """Units kept whatever the budget (``keep`` policy)."""
+        return [p == "keep" for p in self.policy]
+
+    @property
+    def candidate(self) -> list[bool]:
+        """Units that compete for the budget (``select`` policy)."""
+        return [p == "select" for p in self.policy]
+
+    @property
+    def dropped(self) -> list[bool]:
+        """Units cut whatever the budget and outside the coverage universe (``drop`` policy)."""
+        return [p == "drop" for p in self.policy]
 
     @property
     def universe(self) -> list[int]:
@@ -137,30 +153,33 @@ def compute_scores(analysis: AnalysisData, params: SelectionParams, query: str |
     Args:
         analysis: The document analysis.
         params: Selection parameters (validated by the caller).
-        query: The query, if any; a blank query counts as none.
+        query: The query, already stripped; ``None`` for no query.
 
     Returns:
         The scores.
     """
     doc = analysis.document
-    focus = QUERY_FOCUS if query and query.strip() else TEXT_FOCUS
+    n = len(doc.units)
+    focus = QUERY_FOCUS if query else TEXT_FOCUS
     policy = [unit_policy(u.kind, params, u.reference) for u in doc.units]
     universe = [i for i, p in enumerate(policy) if p != "drop"]
     cosine = _topic_cosines(analysis, query, focus.theme)
-    relevance = _normalise(cosine, focus.normalization)
-    weights = _weights(relevance, universe, focus.tau, len(doc.units))
-    predecessor: list[int | None] = [None] * len(doc.units)
+    adherence = [0.0] * n
+    for i, value in zip(universe, _normalise([cosine[i] for i in universe], focus.normalization)):
+        adherence[i] = value
+    weights = _weights(adherence, universe, focus.tau, n)
+    predecessor: list[int | None] = [None] * n
     for unit in doc.units:
         if unit.dependent and unit.id > 0 and analysis.block_of[unit.id - 1] == analysis.block_of[unit.id]:
             predecessor[unit.id] = unit.id - 1
-    lexical = lexical_scores(analysis)
+    lexical = analysis.memo("scoring.lexical", lambda: lexical_scores(analysis))
     return Scores(
-        theme_mode=focus.theme,
+        focus=focus.theme,
         policy=policy,
         cosine=cosine,
-        relevance=relevance,
+        adherence=adherence,
         weights=weights,
-        lexical=lexical,
+        lexical=list(lexical),
         predecessor=predecessor,
         bonus=[w * x for w, x in zip(weights, lexical)],
     )
@@ -181,7 +200,7 @@ def _topic_cosines(analysis: AnalysisData, query: str | None, mode: str) -> list
     else:
         groups = {}
         for i in range(n):
-            groups.setdefault(analysis.real_section_of(i), []).append(i)
+            groups.setdefault(analysis.real_sections[i], []).append(i)
         topics = {section: _section_theme(analysis, section, section_themes, document_theme) for section in groups}
     result = [0.0] * n
     for key, members in groups.items():
@@ -234,7 +253,7 @@ def _normalise(values: list[float], method: str) -> list[float]:
     return [(v - mean) / std for v in values]
 
 
-def _weights(relevance: list[float], universe: list[int], tau: float | None, n: int) -> list[float]:
+def _weights(adherence: list[float], universe: list[int], tau: float | None, n: int) -> list[float]:
     weights = [0.0] * n
     if not universe:
         return weights
@@ -242,8 +261,8 @@ def _weights(relevance: list[float], universe: list[int], tau: float | None, n: 
         for i in universe:
             weights[i] = 1.0
         return weights
-    top = max(relevance[i] for i in universe)
-    raw = {i: math.exp((relevance[i] - top) / tau) for i in universe}
+    top = max(adherence[i] for i in universe)
+    raw = {i: math.exp((adherence[i] - top) / tau) for i in universe}
     mean = sum(raw.values()) / len(universe)
     for i, value in raw.items():
         weights[i] = value / mean

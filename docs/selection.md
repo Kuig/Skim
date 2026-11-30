@@ -23,7 +23,7 @@ skim condense report.md --query "security risks" --length long
 
 - **Without a query**, each unit is weighed by how close it is to the topic of its own section, gently. The topic of a section is the embedding of its text, so thesis and definition sentences weigh more and boilerplate (navigation, metadata) less, while every section stays covered.
 - **With a query**, each unit is weighed by how close it is to the query, sharply: the result concentrates on the passages about it and keeps little else. Selection stays diverse within the relevant part, because a unit similar to one already kept adds little.
-- How sharp each focus is was calibrated on several embedding models and is not a setting. The adherence is normalised within the document, so the same focus behaves alike across models with different similarity ranges.
+- How sharp each focus is was calibrated on several embedding models and is not a setting. The adherence is normalised within the document, over the units that can be kept (material cut by a `drop` policy does not count), so the same focus behaves alike across models with different similarity ranges, and adding a dropped bibliography does not change what is kept of the content.
 
 ## Shape the output
 
@@ -35,7 +35,7 @@ skim condense report.md --query "security risks" --length long
 
 ## Plain markers
 
-`--plain-markers` (and, in the GUI, "Save output" with "Detailed markers" unticked) shows each cut as a plain `[...]` instead of its numbered marker, in the same place. Use it for a reader who only needs to know that something was left out. A plain marker cannot be expanded, and looks like a `[...]` already present in the original; the JSON result keeps the numbered markers and the offsets of every cut.
+`--plain-markers` (and, in the GUI, "Save output" with "Detailed markers" unticked; in the library, `result.render(plain=True)`) shows each cut as a plain `[...]` instead of its numbered marker, in the same place. Use it for a reader who only needs to know that something was left out. A plain marker cannot be expanded, and looks like a `[...]` already present in the original; the JSON result keeps the numbered markers and the offsets of every cut.
 
 ## Find what was lost
 

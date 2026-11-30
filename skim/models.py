@@ -15,10 +15,12 @@ All offsets are character offsets into the original string, half-open
 from __future__ import annotations
 
 import json
+import math
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from skim.errors import ParameterError
+from skim.errors import ParameterError, UnknownResultError
 
 __all__ = [
     "UNIT_KINDS",
@@ -27,6 +29,7 @@ __all__ = [
     "REFERENCES_POLICY_KEY",
     "POLICY_KEYS",
     "LENGTHS",
+    "DEFAULT_LENGTH",
     "CUT_LEVELS",
     "SPAN_KINDS",
     "PARAGRAPH_KINDS",
@@ -62,6 +65,9 @@ POLICY_KEYS: tuple[str, ...] = ATOMIC_KINDS + (REFERENCES_POLICY_KEY,)
 
 LENGTHS: tuple[str, ...] = ("short", "medium", "long")
 """Length presets of :attr:`BudgetSpec.length`."""
+
+DEFAULT_LENGTH = "medium"
+"""Length preset used when neither the call nor the settings give a budget."""
 
 CUT_LEVELS: tuple[str, ...] = ("inline", "paragraph", "section", "block")
 SPAN_KINDS: tuple[str, ...] = ("heading", "unit", "glue")
@@ -296,10 +302,6 @@ class BudgetSpec:
 _BUDGET_MODES: tuple[str, ...] = ("length", "ratio", "max_tokens", "min_coverage")
 
 
-def _default_budget() -> BudgetSpec:
-    return BudgetSpec(length="medium")
-
-
 def _default_atomic_policies() -> dict[str, str]:
     return {
         "code": "select",
@@ -320,7 +322,9 @@ class SelectionParams:
     query chooses it (see :mod:`skim.scoring`).
 
     Attributes:
-        budget: Budget mode and value.
+        budget: Budget mode and value. Empty means "no budget given": a
+            condensation then uses the settings' budget (else
+            :data:`DEFAULT_LENGTH`), and an analysis makes no selection.
         lexical_weight: Weight of the lexical bonus (rare terms, numbers, proper
             nouns); 0 disables it.
         atomic_policies: Policy per atomic kind, plus ``references`` for
@@ -328,7 +332,7 @@ class SelectionParams:
             :data:`POLICY_KEYS`).
     """
 
-    budget: BudgetSpec = field(default_factory=_default_budget)
+    budget: BudgetSpec = field(default_factory=BudgetSpec)
     lexical_weight: float = 0.5
     atomic_policies: dict[str, str] = field(default_factory=_default_atomic_policies)
 
@@ -338,8 +342,8 @@ class SelectionParams:
         Raises:
             ParameterError: A value is out of range or inconsistent.
         """
-        if self.lexical_weight < 0:
-            raise ParameterError(f"lexical_weight must be >= 0, got {self.lexical_weight}.")
+        if not math.isfinite(self.lexical_weight) or self.lexical_weight < 0:
+            raise ParameterError(f"lexical_weight must be a finite number >= 0, got {self.lexical_weight}.")
         for kind, policy in self.atomic_policies.items():
             if kind not in POLICY_KEYS:
                 raise ParameterError(f"Unknown policy key '{kind}', expected one of {POLICY_KEYS}.")
@@ -366,9 +370,12 @@ class UnitRecord:
         tokens: Estimated tokens of the unit.
         kept: Whether the unit is in the output.
         group_id: Cut group of a cut unit, ``None`` for a kept unit.
-        weight: Topic weight, normalised to mean 1 over the document.
-        relevance: Normalised topic adherence.
-        coverage: Weighted marginal gain when picked in the full greedy order.
+        weight: Topic weight, normalised to mean 1 over the coverage universe
+            (0 for ``drop`` units).
+        adherence: Normalised adherence to the topic (the unit's section, or
+            the query); 0 for ``drop`` units.
+        coverage_gain: Weighted marginal coverage gain when picked in the full
+            greedy order.
         combined: Selection score when picked in the full greedy order.
         rank: Position in the full greedy order, ``None`` if never pickable.
         residual: ``1 - max similarity`` to the kept units of its coverage
@@ -388,8 +395,8 @@ class UnitRecord:
     kept: bool
     group_id: int | None
     weight: float
-    relevance: float
-    coverage: float
+    adherence: float
+    coverage_gain: float
     combined: float
     rank: int | None
     residual: float
@@ -456,16 +463,17 @@ class Report:
         result_tokens: Estimated tokens of the rendered text.
         ratio: ``result_tokens / original_tokens``.
         coverage: Weighted coverage ``F(S) / F(V)`` reached.
-        budget_mode: ``"ratio"``, ``"max_tokens"`` or ``"min_coverage"``.
-        budget_value: Value of the budget mode.
+        budget_mode: ``"ratio"``, ``"max_tokens"`` or ``"min_coverage"``;
+            ``"none"`` for an analysis without a budget.
+        budget_value: Value of the budget mode (0 for ``"none"``).
         budget_tokens: Token ceiling, for ``ratio`` and ``max_tokens``.
         budget_length: Length preset the budget came from, or ``None``.
         unchanged: True when the original already fits and is returned as is.
         query: The query, if any.
-        theme_mode: Topic followed: ``"section"`` without a query,
-            ``"query"`` with one.
+        focus: Topic followed: ``"section"`` without a query, ``"query"``
+            with one.
         params: Effective selection parameters, defaults included, with the
-            budget resolved.
+            budget resolved (empty for an analysis without a budget).
         provider: Embedding provider.
         model: Embedding model.
         device: ``"cpu"`` or ``"gpu"``.
@@ -487,7 +495,7 @@ class Report:
     budget_length: str | None
     unchanged: bool
     query: str | None
-    theme_mode: str
+    focus: str
     params: SelectionParams
     provider: str
     model: str
@@ -515,6 +523,8 @@ class SkimResult:
         groups: One record per cut group.
         sections: The section tree, synthetic sections included.
         report: Run summary.
+        original: The original text. It lets the result render and expand
+            itself; it is left out of :meth:`to_dict` and :meth:`to_json`.
     """
 
     result_id: str
@@ -523,14 +533,51 @@ class SkimResult:
     groups: list[CutGroup]
     sections: list[SectionRecord]
     report: Report
+    original: str = field(default="", repr=False)
+
+    def render(self, expanded: Iterable[int] = (), plain: bool = False) -> str:
+        """The condensed text with some groups expanded and the other markers in place.
+
+        Args:
+            expanded: Groups to show as original text.
+            plain: Show a plain ``[...]`` instead of each numbered marker.
+
+        Raises:
+            UnknownResultError: An unknown group id.
+        """
+        from skim.rendering import render  # rendering depends on this module through layout
+
+        wanted = set(expanded)
+        self._check_groups(wanted)
+        return render(self.original, self.groups, wanted, plain)
+
+    def expand(self, group_ids: Iterable[int]) -> dict[int, str]:
+        """Original text of some cut groups, in the order requested.
+
+        Raises:
+            UnknownResultError: An unknown group id.
+        """
+        ids = list(group_ids)
+        self._check_groups(ids)
+        by_id = {g.id: g for g in self.groups}
+        return {gid: self.original[by_id[gid].start:by_id[gid].end] for gid in ids}
+
+    def _check_groups(self, ids: Iterable[int]) -> None:
+        known = {g.id for g in self.groups}
+        missing = [gid for gid in ids if gid not in known]
+        if missing:
+            names = ", ".join(str(g) for g in sorted(known)) or "none"
+            raise UnknownResultError(f"Result {self.result_id} has no cut group #{missing[0]} (groups: {names}).")
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the result as nested JSON-compatible dicts."""
-        return asdict(self)
+        """Return the result as nested JSON-compatible dicts, without the original text."""
+        data = asdict(self)
+        del data["original"]
+        return data
 
     def to_json(self, indent: int | None = 2) -> str:
-        """Return the result serialised as JSON."""
-        return _to_json(self, indent)
+        """Return the result serialised as JSON, without the original text."""
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
 
 
 @dataclass

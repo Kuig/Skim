@@ -10,16 +10,17 @@ from unittest import mock
 from unified_ai_client import ModelInfo
 
 from skim import logger
-from skim.embedding import Embedder, EmbeddingCacheFile, UacEmbeddingClient, cache_path_for
-from skim.errors import EmbeddingContextError, ParameterError, SkimError
-from skim.settings import EmbeddingSettings
+from skim.embedding import Embedder, EmbeddingCacheFile, UacEmbeddingClient, cache_path_for, listed_name
+from skim.errors import EmbeddingContextError, EmbeddingProviderError, ParameterError, SkimError
+from skim.settings import EmbeddingSettings, SkimSettings
 from skim.tokens import TokenEstimator
 
 from fake_embedder import FakeEmbeddingClient
 
 EST = TokenEstimator(4.0)
-GEMMA_DOC = "title: none | text: "
-GEMMA_QUERY = "task: search result | query: "
+_GEMMA = SkimSettings().embedding.models["embeddinggemma"]
+GEMMA_DOC = _GEMMA.document_prefix
+GEMMA_QUERY = _GEMMA.query_prefix
 
 
 def make(client: FakeEmbeddingClient | None = None, **overrides: object) -> tuple[Embedder, FakeEmbeddingClient]:
@@ -158,6 +159,37 @@ class ContextOverflowTest(unittest.TestCase):
         with self.assertRaises(ParameterError):
             embedder_tiny.embed_query("a query that is definitely longer than sixty characters", EST)
 
+    def test_passage_that_cannot_shrink_names_the_section_text(self) -> None:
+        # Passages are split whatever the policy; one that never fits is not reported as a query.
+        embedder, _ = make(FakeEmbeddingClient(max_chars=5), oversize_policy="error")
+        with self.assertRaises(SkimError) as caught:
+            embedder.embed_passages(["a moderately long section text that never fits"], EST)
+        self.assertNotIsInstance(caught.exception, ParameterError)
+        self.assertIn("section text", str(caught.exception))
+
+
+class ProviderErrorTest(unittest.TestCase):
+    def setUp(self) -> None:
+        logger.set_backend("silent")
+
+    def tearDown(self) -> None:
+        logger.set_backend("console")
+
+    def test_provider_failures_become_one_error_type(self) -> None:
+        client = FakeEmbeddingClient()
+        embedder, _ = make(client)
+        failure = ConnectionError("connection refused")
+        with mock.patch.object(client, "embed_batch", side_effect=failure):
+            for call in (lambda: embedder.embed_units(["a"], EST), lambda: embedder.embed_passages(["a"], EST)):
+                with self.assertRaises(EmbeddingProviderError) as caught:
+                    call()
+                self.assertIs(caught.exception.cause, failure)
+                self.assertIn("connection refused", str(caught.exception))
+        with mock.patch.object(client, "embed_one", side_effect=TimeoutError()):
+            with self.assertRaises(EmbeddingProviderError) as caught:
+                embedder.embed_query("q", EST)
+        self.assertIn("'ollama' failed with model 'bge-m3': TimeoutError", str(caught.exception))
+
 
 class MalformedClientTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -286,6 +318,21 @@ class ReportedContextTest(unittest.TestCase):
         embedder, _client = make(FakeEmbeddingClient(), model="mystery")
         self.assertEqual(embedder.profile.context_tokens, 2048)
         self.assertIn("context assumed 2048 tokens (the fake does not report it)", embedder.profile_warning())
+
+    def test_effective_profile_is_what_the_embedder_uses(self) -> None:
+        settings = EmbeddingSettings(model="mystery")
+        for reported, reason in ((4096, ""), (262144, ""), (None, "the fake does not report it")):
+            with self.subTest(reported=reported):
+                embedder, _client = make(FakeEmbeddingClient(context=reported), model="mystery")
+                profile, note = settings.effective_profile("mystery", reported, reason)
+                self.assertEqual(embedder.profile, profile)
+                self.assertEqual(embedder.profile_warning(), note)
+        self.assertEqual(settings.effective_profile("bge-m3", 4096)[1], None)
+
+    def test_listed_name(self) -> None:
+        self.assertEqual(listed_name(["mystery:latest", "x"], "mystery"), "mystery:latest")
+        self.assertEqual(listed_name(["mystery", "mystery:latest"], "mystery"), "mystery")
+        self.assertIsNone(listed_name(["other"], "mystery"))
 
     def test_profile_wins_over_report(self) -> None:
         client = FakeEmbeddingClient(context=4096)

@@ -13,6 +13,7 @@ __all__ = [
     "ParameterError",
     "BudgetTooSmallError",
     "EmbeddingContextError",
+    "EmbeddingProviderError",
     "UnknownResultError",
 ]
 
@@ -77,6 +78,23 @@ class EmbeddingContextError(SkimError):
             f"Units {ids} exceed the embedding context of {context_tokens} tokens. "
             "Set embedding.oversize_policy to 'split' to embed them in pieces."
         )
+
+
+class EmbeddingProviderError(SkimError):
+    """The embedding provider failed: server unreachable, unknown model, timeout...
+
+    Attributes:
+        provider: Provider name.
+        model: Embedding model.
+        cause: The provider's own exception.
+    """
+
+    def __init__(self, provider: str, model: str, cause: BaseException) -> None:
+        self.provider = provider
+        self.model = model
+        self.cause = cause
+        detail = str(cause) or type(cause).__name__
+        super().__init__(f"The embedding provider '{provider}' failed with model '{model}': {detail}")
 
 
 class UnknownResultError(SkimError):

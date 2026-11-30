@@ -7,9 +7,9 @@ from the result.
 
 Heatmap values, all in [0, 1]:
 
-* ``coverage``: the unit's coverage score divided by the largest one;
-* ``relevance``: normalised adherence, rescaled between its minimum and
-  maximum;
+* ``coverage``: the unit's coverage gain divided by the largest one;
+* ``adherence``: normalised adherence to the topic, rescaled between its
+  minimum and maximum;
 * ``combined``: position in the greedy order (first taken = 1, last = 0),
   because the raw ratios span several orders of magnitude; ``keep`` and
   ``drop`` blocks are neutral;
@@ -19,7 +19,11 @@ Heatmap values, all in [0, 1]:
   markers take the largest (weighted) residual of their group.
 
 The saved output is the condensed text as shown, with the groups the user
-expanded in place, and numbered or plain ``[...]`` markers.
+expanded in place, and numbered or plain ``[...]`` markers (see
+:meth:`skim.models.SkimResult.render`).
+
+The sidebar's captions and the starting values of the budget controls are
+computed here too, so they are tested without Streamlit.
 """
 from __future__ import annotations
 
@@ -28,17 +32,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from skim.models import CutGroup, Span, SkimResult, UnitRecord
-from skim.rendering import render
+from skim.models import BudgetSpec, CutGroup, Report, Span, SkimResult, UnitRecord
+from skim.settings import DEFAULT_LENGTH_TARGETS, QUERY_LENGTH_RATIOS
 
 __all__ = ["HEATMAP_MODES", "HEAT_COLORS", "heat_values", "group_heat", "build_segments", "UnitDetails", "unit_details",
-           "output_text", "output_name"]
+           "output_name", "heatmap_caption", "resolved_caption", "on_grid", "budget_start"]
 
-HEATMAP_MODES: tuple[str, ...] = ("coverage", "relevance", "combined", "residual")
+HEATMAP_MODES: tuple[str, ...] = ("coverage", "adherence", "combined", "residual")
 
 HEAT_COLORS: dict[str, str] = {
     "coverage": "66, 133, 244",
-    "relevance": "52, 168, 83",
+    "adherence": "52, 168, 83",
     "combined": "156, 39, 176",
     "residual": "234, 67, 53",
 }
@@ -51,13 +55,13 @@ def heat_values(units: list[UnitRecord], mode: str, weighted_residual: bool = Fa
         ValueError: Unknown mode.
     """
     if mode == "coverage":
-        top = max((u.coverage for u in units), default=0.0)
-        return [u.coverage / top if top > 0 else 0.0 for u in units]
-    if mode == "relevance":
-        low = min((u.relevance for u in units), default=0.0)
-        high = max((u.relevance for u in units), default=0.0)
+        top = max((u.coverage_gain for u in units), default=0.0)
+        return [u.coverage_gain / top if top > 0 else 0.0 for u in units]
+    if mode == "adherence":
+        low = min((u.adherence for u in units), default=0.0)
+        high = max((u.adherence for u in units), default=0.0)
         span = high - low
-        return [(u.relevance - low) / span if span > 0 else 0.0 for u in units]
+        return [(u.adherence - low) / span if span > 0 else 0.0 for u in units]
     if mode == "combined":
         ranks = [u.rank for u in units if u.rank is not None]
         last = max(ranks, default=1)
@@ -124,26 +128,33 @@ def build_segments(
             group_index += 1
         if group_index < len(collapsed) and collapsed[group_index].start <= span.start < collapsed[group_index].end:
             group = collapsed[group_index]
-            segments.append(_segment("marker", group.marker, group.id, marker_heat.get(group.id)))
-            if group.tail:
-                segments.append(_segment("text", group.tail))
+            segments.extend(_marker_segments(group, marker_heat.get(group.id)))
             position = group.end
             group_index += 1
             continue
         if span.start in opened:
-            group = opened[span.start]
-            segments.append(_segment("collapse", f"⊟#{group.id} ", group.id))
-        piece = text[max(span.start, position):span.end]
+            segments.append(_segment("collapse", f"⊟#{opened[span.start].id} ", opened[span.start].id))
+        segments.append(_span_segment(span, text[max(span.start, position):span.end], units, heats, selected_set))
         position = span.end
-        if span.kind == "unit" and span.ref is not None:
-            unit = units[span.ref]
-            segments.append(_segment("unit", piece, unit.id, heats[unit.id], cut=not unit.kept,
-                                     selected=unit.id in selected_set))
-        elif span.kind == "heading":
-            segments.append(_segment("heading", piece))
-        else:
-            segments.append(_segment("text", piece))
     return segments
+
+
+def _marker_segments(group: CutGroup, heat: float | None) -> list[dict[str, Any]]:
+    """A closed group: its marker, then the tail of original text it keeps."""
+    segments = [_segment("marker", group.marker, group.id, heat)]
+    if group.tail:
+        segments.append(_segment("text", group.tail))
+    return segments
+
+
+def _span_segment(
+    span: Span, piece: str, units: list[UnitRecord], heats: list[float | None], selected: Collection[int],
+) -> dict[str, Any]:
+    """A span shown as original text: a unit (with its heat and state), a heading or glue."""
+    if span.kind == "unit" and span.ref is not None:
+        unit = units[span.ref]
+        return _segment("unit", piece, unit.id, heats[unit.id], cut=not unit.kept, selected=unit.id in selected)
+    return _segment("heading" if span.kind == "heading" else "text", piece)
 
 
 def _segment(kind: str, text: str, ident: int | None = None, heat: float | None = None,
@@ -178,12 +189,48 @@ def unit_details(text: str, result: SkimResult, unit_id: int) -> UnitDetails:
     return UnitDetails(record, text[record.start:record.end], text[other.start:other.end], 1.0 - record.residual)
 
 
-def output_text(text: str, result: SkimResult, expanded: Collection[int], plain: bool) -> str:
-    """The condensed text to save: the expanded groups open, the others as numbered or plain markers."""
-    return render(text, result.groups, set(expanded), plain=plain)
-
-
 def output_name(source: str | Path | None, input_format: str) -> str:
     """File name offered for the saved output: ``<stem>.skim.md``, or ``.txt`` for plain text."""
     stem = Path(source).stem if source else "document"
     return f"{stem}.skim.{'txt' if input_format == 'text' else 'md'}"
+
+
+_HEATMAP_CAPTIONS: dict[str, str] = {
+    "coverage": "Darker: larger contribution to the weighted coverage when picked.",
+    "adherence": "Darker: closer to the topic (the unit's section, or the query).",
+    "combined": "Darker: picked earlier by the selection.",
+    "residual": "Darker: cut text that the kept text represents poorly. Kept text is neutral.",
+}
+
+
+def heatmap_caption(mode: str) -> str:
+    """What the colours of a heatmap mode mean."""
+    return _HEATMAP_CAPTIONS[mode]
+
+
+def resolved_caption(budget: BudgetSpec, has_query: bool) -> str:
+    """What a resolved length preset means: a ceiling (with a query) or a coverage target."""
+    if budget.mode == "ratio":
+        return f"Ceiling {budget.ratio:.0%} of the original{' (query)' if has_query else ''}."
+    return f"Coverage target {budget.min_coverage:g} for this model."
+
+
+def on_grid(value: float, low: float, high: float, step: float) -> float:
+    """``value`` clamped to [low, high] and rounded to the slider's step."""
+    return round(min(high, max(low, round(value / step) * step)), 3)
+
+
+def budget_start(default: BudgetSpec, mode: str, report: Report | None) -> float:
+    """Starting value of a custom budget control.
+
+    The value of ``default`` when it has the same mode; otherwise what the
+    current result reached (its tokens or its ratio), so that switching mode
+    keeps about the same length; without a result, the medium preset.
+    """
+    if default.mode == mode and default.value:
+        return float(default.value)
+    if mode == "max_tokens":
+        return float(report.result_tokens) if report else 1000.0
+    if mode == "ratio":
+        return report.ratio if report else QUERY_LENGTH_RATIOS["medium"]
+    return DEFAULT_LENGTH_TARGETS["medium"]

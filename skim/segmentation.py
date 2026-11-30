@@ -26,6 +26,8 @@ own leaf section) and appear, flagged, in the structured results.
 """
 from __future__ import annotations
 
+import bisect
+import itertools
 import statistics
 from dataclasses import replace
 from typing import Any
@@ -81,8 +83,9 @@ def add_synthetic_sections(
             for unit_id in piece:
                 units[unit_id].section_id = synthetic.id
         parent.children = new_ids + parent.children
-        where = "the document (no headings)" if always else f"section '{parent.title or 'preamble'}'"
-        warnings.append(f"Split {where} into {len(pieces)} synthetic section(s) by semantic similarity.")
+        if len(pieces) > 1:
+            where = "the document (no headings)" if always else f"section '{parent.title or 'preamble'}'"
+            warnings.append(f"Split {where} into {len(pieces)} synthetic sections by semantic similarity.")
     paragraphs = [replace(p, unit_ids=list(p.unit_ids)) for p in doc.paragraphs]
     for paragraph in paragraphs:
         if paragraph.unit_ids:
@@ -133,40 +136,58 @@ def _segment(
     settings: SegmentationSettings,
     valleys: bool,
 ) -> list[list[int]]:
-    min_units = settings.min_section_units
     depths = gap_depths(ids, vectors, backend)
     paragraph_gap = [units[ids[k]].paragraph_id != units[ids[k + 1]].paragraph_id for k in range(len(ids) - 1)]
-    cuts: set[int] = set()
-
-    def allowed(cut: int) -> bool:
-        bounds = sorted(cuts | {cut})
-        edges = [0] + [b + 1 for b in bounds] + [len(ids)]
-        return all(edges[n + 1] - edges[n] >= min_units for n in range(len(edges) - 1))
+    cuts = _Cuts(len(ids), settings.min_section_units)
 
     if valleys and len(depths) >= 2:
         threshold = statistics.fmean(depths) + statistics.pstdev(depths)
         strong = [k for k, d in enumerate(depths) if d > threshold and d > 0]
         for k in sorted(strong, key=lambda k: (-depths[k], not paragraph_gap[k], k)):
-            if allowed(k):
+            if cuts.allowed(k):
                 cuts.add(k)
 
+    prefix = list(itertools.accumulate((units[i].tokens for i in ids), initial=0))
     while True:
-        pieces = _pieces(cuts, len(ids))
-        oversized = [(a, b) for a, b in pieces if sum(units[ids[i]].tokens for i in range(a, b)) > settings.max_section_tokens]
+        oversized = [(a, b) for a, b in cuts.pieces() if prefix[b] - prefix[a] > settings.max_section_tokens]
         progress = False
         for a, b in oversized:
-            candidates = [k for k in range(a, b - 1) if allowed(k)]
+            candidates = [k for k in range(a, b - 1) if cuts.allowed(k)]
             preferred = [k for k in candidates if paragraph_gap[k]] or candidates
             if not preferred:
                 continue
-            best = min(preferred, key=lambda k: (-depths[k], k))
-            cuts.add(best)
+            cuts.add(min(preferred, key=lambda k: (-depths[k], k)))
             progress = True
         if not progress:
             break
-    return [ids[a:b] for a, b in _pieces(cuts, len(ids))]
+    return [ids[a:b] for a, b in cuts.pieces()]
 
 
-def _pieces(cuts: set[int], size: int) -> list[tuple[int, int]]:
-    edges = [0] + [k + 1 for k in sorted(cuts)] + [size]
-    return [(edges[n], edges[n + 1]) for n in range(len(edges) - 1)]
+class _Cuts:
+    """Gaps chosen as boundaries in a run of ``size`` units; gap ``k`` falls before unit ``k + 1``.
+
+    Every piece between boundaries keeps at least ``min_units`` units: a gap
+    is allowed only when both pieces it would create are long enough. Since
+    every boundary was allowed when added, only the piece the new gap splits
+    needs checking.
+    """
+
+    def __init__(self, size: int, min_units: int) -> None:
+        self.size = size
+        self.min_units = min_units
+        self._sorted: list[int] = []
+
+    def allowed(self, k: int) -> bool:
+        position = bisect.bisect_left(self._sorted, k)
+        if position < len(self._sorted) and self._sorted[position] == k:
+            return True
+        start = self._sorted[position - 1] + 1 if position > 0 else 0
+        end = self._sorted[position] + 1 if position < len(self._sorted) else self.size
+        return k + 1 - start >= self.min_units and end - (k + 1) >= self.min_units
+
+    def add(self, k: int) -> None:
+        bisect.insort(self._sorted, k)
+
+    def pieces(self) -> list[tuple[int, int]]:
+        edges = [0] + [k + 1 for k in self._sorted] + [self.size]
+        return [(edges[n], edges[n + 1]) for n in range(len(edges) - 1)]

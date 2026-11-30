@@ -32,13 +32,16 @@ Budget modes:
 * ``ratio`` / ``max_tokens``: a ceiling in estimated tokens. A candidate that
   would overflow it is discarded and the greedy goes on with the next one;
   units with no value are never added. The result is then compared with the
-  best single unit that fits, and the better of the two is kept (Lin and
-  Bilmes, 2010). The ceiling is never exceeded: lengths are tracked exactly,
-  with marker ids counted at their largest possible width.
+  best single unit that fits, valued as the greedy values it, and the better
+  of the two is kept (Lin and Bilmes, 2010). The ceiling is never exceeded:
+  lengths are tracked exactly, with marker ids counted at their largest
+  possible width.
 * ``min_coverage``: the greedy runs without a ceiling, recording coverage and
   length after every step; among the steps whose coverage ``F(S)/F(V)``
   reaches the threshold, the shortest is kept. So a higher threshold never
   yields a shorter text.
+* no budget (an analysis): nothing is selected; every unit is reported as
+  kept, with the scores of the full greedy order.
 
 The **full greedy order** (no ceiling, every candidate taken) gives every
 unit its rank, its coverage score (weighted gain when taken) and its combined
@@ -57,14 +60,13 @@ from dataclasses import dataclass, field
 from skim.analysis import AnalysisData
 from skim.errors import BudgetTooSmallError, ParameterError
 from skim.layout import Layout
-from skim.models import BudgetSpec, SelectionParams
+from skim.models import SelectionParams
 from skim.scoring import Scores
 from skim.vector_ops import DECISION_DIGITS
 
 __all__ = ["MIN_COST_TOKENS", "SelectionOutcome", "Pick", "select", "full_order", "residuals", "coverage_fraction"]
 
 MIN_COST_TOKENS = 0.25
-_COVERAGE_EPSILON = 1e-12
 
 
 @dataclass
@@ -131,8 +133,8 @@ class _Greedy:
         self.backend = analysis.backend
         n = len(analysis.document.units)
         self.n = n
-        self.kept = [p == "keep" for p in scores.policy]
-        self.candidate = [p == "select" for p in scores.policy]
+        self.kept = scores.kept
+        self.candidate = scores.candidate
         self.block_weights = [[scores.weights[u] * s for u, s in zip(b.client_units, b.client_scale)]
                               for b in analysis.blocks]
         self.cover = [[0.0] * len(b.client_units) for b in analysis.blocks]
@@ -247,6 +249,24 @@ class _Greedy:
         return (-round(ratio, DECISION_DIGITS), unit, self.version[unit])
 
 
+@dataclass
+class _Start:
+    """The greedy state before any candidate is taken: ``keep`` blocks only."""
+
+    kept: list[bool]
+    length: int
+    coverage: float
+    initial_gain: list[float]
+
+
+def _full_run(
+    analysis: AnalysisData, scores: Scores, params: SelectionParams, layout: Layout,
+) -> tuple[list[Pick], _Start]:
+    greedy = _Greedy(analysis, scores, params, layout)
+    start = _Start(list(greedy.kept), greedy.length, greedy.coverage, list(greedy.initial_gain))
+    return greedy.run(None, stop_at_zero=False), start
+
+
 def full_order(analysis: AnalysisData, scores: Scores, params: SelectionParams, layout: Layout) -> tuple[list[Pick], list[float]]:
     """Run the greedy to the end without a ceiling.
 
@@ -254,57 +274,55 @@ def full_order(analysis: AnalysisData, scores: Scores, params: SelectionParams, 
         The steps in order, and the gain each ``keep`` block brings when
         added at the start (0 for every other unit).
     """
-    greedy = _Greedy(analysis, scores, params, layout)
-    return greedy.run(None, stop_at_zero=False), greedy.initial_gain
+    steps, start = _full_run(analysis, scores, params, layout)
+    return steps, start.initial_gain
 
 
-def select(
-    analysis: AnalysisData,
-    scores: Scores,
-    params: SelectionParams,
-    layout: Layout,
-    budget: BudgetSpec,
-) -> SelectionOutcome:
-    """Choose the units to keep.
+def select(analysis: AnalysisData, scores: Scores, params: SelectionParams, layout: Layout) -> SelectionOutcome:
+    """Choose the units to keep within ``params.budget``.
+
+    With an empty budget nothing is selected: every unit is reported as kept
+    (budget mode ``"none"``), with the scores of the full greedy order.
 
     Args:
         analysis: The document analysis.
         scores: Scores for ``params``.
-        params: Selection parameters.
-        layout: Geometry of the document.
-        budget: Budget with ``ratio``, ``max_tokens`` or ``min_coverage``
-            set; a length preset is resolved by the caller (see
+        params: Selection parameters; the budget is empty or has
+            ``ratio``, ``max_tokens`` or ``min_coverage`` set (a length preset
+            is resolved by the caller, see
             :meth:`skim.settings.SkimSettings.resolve_budget`).
+        layout: Geometry of the document.
 
     Returns:
         The selection and every per-unit score.
 
     Raises:
-        ParameterError: The budget is empty or still a length preset.
+        ParameterError: The budget is still a length preset.
         BudgetTooSmallError: Headings, ``keep`` blocks and markers alone
             exceed the ceiling.
     """
-    n = len(analysis.document.units)
-    steps, initial_gain = full_order(analysis, scores, params, layout)
-    rank: list[int | None] = [None] * n
-    coverage_gain = list(initial_gain)
-    combined = [0.0] * n
-    for position, step in enumerate(steps, start=1):
-        rank[step.unit_id] = position
-        coverage_gain[step.unit_id] = step.gain
-        combined[step.unit_id] = step.ratio
+    budget = params.budget
     mode = budget.mode
-    if mode in (None, "length"):
+    if mode == "length":
         raise ParameterError("The selection needs a resolved budget: ratio, max_tokens or min_coverage.")
-    value = budget.value
+    n = len(analysis.document.units)
+    steps, start = _full_run(analysis, scores, params, layout)
+    rank, coverage_gain, combined = _greedy_scores(steps, start.initial_gain, n)
+    if mode is None:
+        return SelectionOutcome(
+            kept=[True] * n, rank=rank, coverage_gain=coverage_gain, combined=combined,
+            residual=[0.0] * n, covered_by=[None] * n, coverage=1.0, budget_mode="none", budget_value=0.0,
+            budget_tokens=None, unchanged=True, steps=steps,
+        )
+    value = float(budget.value)
     budget_tokens: int | None = None
     if mode == "min_coverage":
-        kept = _min_coverage_selection(analysis, scores, params, layout, steps, float(value))
+        kept = _min_coverage_selection(start, steps, value)
     else:
         original_tokens = layout.estimator.count(analysis.document.text)
-        budget_tokens = int(budget.max_tokens) if mode == "max_tokens" else math.floor(float(value) * original_tokens + 1e-9)
+        budget_tokens = int(budget.max_tokens) if mode == "max_tokens" else math.floor(value * original_tokens + 1e-9)
         kept = _ceiling_selection(analysis, scores, params, layout, budget_tokens)
-    residual, covered_by = residuals(analysis, kept, [p == "drop" for p in scores.policy])
+    residual, covered_by = residuals(analysis, kept, scores.dropped)
     return SelectionOutcome(
         kept=kept,
         rank=rank,
@@ -314,28 +332,40 @@ def select(
         covered_by=covered_by,
         coverage=coverage_fraction(analysis, scores, kept),
         budget_mode=mode,
-        budget_value=float(value),
+        budget_value=value,
         budget_tokens=budget_tokens,
         unchanged=all(kept),
         steps=steps,
     )
 
 
-def _min_coverage_selection(
-    analysis: AnalysisData,
-    scores: Scores,
-    params: SelectionParams,
-    layout: Layout,
-    steps: list[Pick],
-    threshold: float,
-) -> list[bool]:
-    start = _Greedy(analysis, scores, params, layout)
+def _greedy_scores(
+    steps: list[Pick], initial_gain: list[float], n: int,
+) -> tuple[list[int | None], list[float], list[float]]:
+    """Rank, coverage gain and combined score of every unit in the full greedy order."""
+    rank: list[int | None] = [None] * n
+    coverage_gain = list(initial_gain)
+    combined = [0.0] * n
+    for position, step in enumerate(steps, start=1):
+        rank[step.unit_id] = position
+        coverage_gain[step.unit_id] = step.gain
+        combined[step.unit_id] = step.ratio
+    return rank, coverage_gain, combined
+
+
+def _min_coverage_selection(start: _Start, steps: list[Pick], threshold: float) -> list[bool]:
+    """The shortest prefix of the greedy order whose coverage reaches ``threshold``.
+
+    Coverages are compared at :data:`~skim.vector_ops.DECISION_DIGITS`
+    decimals, like every other comparison that decides the outcome.
+    """
+    target = round(threshold, DECISION_DIGITS)
     kept = list(start.kept)
     best_step = 0
     best_length = start.length
-    reached = start.coverage >= threshold - _COVERAGE_EPSILON
+    reached = round(start.coverage, DECISION_DIGITS) >= target
     for position, step in enumerate(steps, start=1):
-        if step.coverage < threshold - _COVERAGE_EPSILON:
+        if round(step.coverage, DECISION_DIGITS) < target:
             continue
         if not reached or step.length < best_length:
             best_step, best_length, reached = position, step.length, True
@@ -355,7 +385,7 @@ def _ceiling_selection(
 ) -> list[bool]:
     estimator = layout.estimator
     budget_chars = estimator.to_chars(budget_tokens)
-    everything = [p != "drop" for p in scores.policy]
+    everything = [not dropped for dropped in scores.dropped]
     if estimator.count(analysis.document.text) <= budget_tokens and layout.rendered_length(everything) <= budget_chars:
         return everything
     greedy = _Greedy(analysis, scores, params, layout)
@@ -367,7 +397,11 @@ def _ceiling_selection(
         if greedy.candidate[unit] and not greedy.kept[unit]:
             delta = greedy.delta_length(unit)
             if greedy.length + delta <= budget_chars:
-                worth = greedy.gain(unit) + params.lexical_weight * scores.bonus[unit]
+                # the same value the greedy gives it: a dependent unit whose predecessor is cut
+                # brings only its lexical bonus
+                predecessor = scores.predecessor[unit]
+                gain = 0.0 if predecessor is not None and not greedy.kept[predecessor] else greedy.gain(unit)
+                worth = gain + params.lexical_weight * scores.bonus[unit]
                 singles.append((round(worth, DECISION_DIGITS), -unit))
     base_value = greedy.value
     picks = greedy.run(budget_chars, stop_at_zero=True)
@@ -376,7 +410,7 @@ def _ceiling_selection(
     if singles:
         worth, negative_unit = max(singles)
         if worth + base_value > round(greedy_worth, DECISION_DIGITS) + 10 ** -DECISION_DIGITS:
-            kept = [p == "keep" for p in scores.policy]
+            kept = scores.kept
             kept[-negative_unit] = True
     return kept
 

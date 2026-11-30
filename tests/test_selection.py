@@ -136,6 +136,21 @@ class SingleUnitComparisonTest(unittest.TestCase):
             logger.set_backend("console")
 
 
+    def test_lone_dependent_tail_is_not_the_best_single_unit(self) -> None:
+        # "Beta." leans on "Alpha head." and alone covers the most, but without its head it is
+        # worth only its lexical bonus, as in the greedy: under this ceiling nothing is kept.
+        logger.set_backend("silent")
+        self.addCleanup(logger.set_backend, "console")
+        other = "Other sentence here with many more words so that it is long and costly."
+        text = f"# T\n\n- Alpha head. Beta.\n\n{other}\n"
+        explicit = {"Alpha head.": topic_vector(1), "Beta.": topic_vector(0), other: topic_vector(0)}
+        analysis, scores, _l, outcome = run_selection(text, params=SelectionParams(lexical_weight=0.0),
+                                                      explicit=explicit, budget=BudgetSpec(max_tokens=11),
+                                                      focus=UNIFORM)
+        self.assertEqual(scores.predecessor[1], 0)
+        self.assertEqual(outcome.kept, [False, False, False])
+
+
 class MinCoverageTest(unittest.TestCase):
     TEXT = CeilingTest.TEXT
 
@@ -166,9 +181,18 @@ class MinCoverageTest(unittest.TestCase):
 
     def test_unresolved_budget_is_refused(self) -> None:
         analysis, scores, layout, _o = run_selection(self.TEXT)
-        for budget in (BudgetSpec(), BudgetSpec(length="short")):
-            with self.subTest(budget=budget), self.assertRaises(ParameterError):
-                selection.select(analysis, scores, SelectionParams(), layout, budget)
+        with self.assertRaises(ParameterError):
+            selection.select(analysis, scores, SelectionParams(budget=BudgetSpec(length="short")), layout)
+
+    def test_empty_budget_selects_nothing(self) -> None:
+        analysis, scores, layout, budgeted = run_selection(self.TEXT, budget=BudgetSpec(ratio=0.4))
+        outcome = selection.select(analysis, scores, SelectionParams(), layout)
+        n = len(analysis.document.units)
+        self.assertEqual((outcome.budget_mode, outcome.budget_value, outcome.coverage), ("none", 0.0, 1.0))
+        self.assertEqual((outcome.kept, outcome.residual), ([True] * n, [0.0] * n))
+        # the scores of the full greedy order are the budgeted selection's
+        self.assertEqual((outcome.rank, outcome.coverage_gain, outcome.combined),
+                         (budgeted.rank, budgeted.coverage_gain, budgeted.combined))
 
     def test_full_order_ranks_every_candidate(self) -> None:
         analysis, scores, _l, outcome = run_selection(self.TEXT)
@@ -203,7 +227,7 @@ class TauTest(unittest.TestCase):
                         if tau is None:
                             self.assertEqual(set(scores.weights), {1.0})
                         kept = [i for i, k in enumerate(outcome.kept) if k]
-                        means.append(statistics.fmean(scores.relevance[i] for i in kept))
+                        means.append(statistics.fmean(scores.adherence[i] for i in kept))
                     for earlier, later in zip(means, means[1:]):
                         self.assertGreaterEqual(later + 1e-9, earlier)
                     self.assertGreater(means[-1], means[0])
@@ -363,8 +387,8 @@ class ScoringTest(unittest.TestCase):
         analysis = analyze_text(self.TEXT)
         for query, focus in ((None, TEXT_FOCUS), ("", TEXT_FOCUS), ("  ", TEXT_FOCUS), ("alpha", QUERY_FOCUS)):
             with self.subTest(query=query):
-                scores = compute_scores(analysis, SelectionParams(), query)
-                self.assertEqual(scores.theme_mode, focus.theme)
+                scores = scores_for(analysis, SelectionParams(), query)  # a blank query is none, as in the API
+                self.assertEqual(scores.focus, focus.theme)
         self.assertEqual((TEXT_FOCUS.theme, TEXT_FOCUS.tau, TEXT_FOCUS.normalization), ("section", 3.0, "zscore"))
         self.assertEqual((QUERY_FOCUS.theme, QUERY_FOCUS.tau, QUERY_FOCUS.normalization), ("query", 0.3, "rank"))
 
@@ -373,26 +397,45 @@ class ScoringTest(unittest.TestCase):
         for mode, query in (("document", None), ("section", None), ("query", "alpha")):
             with self.subTest(mode=mode):
                 scores = scores_for(analysis, SelectionParams(), query, Focus(mode, 3.0, "zscore"))
-                self.assertEqual(scores.theme_mode, mode)
-                self.assertEqual(len(scores.relevance), 5)
-                self.assertAlmostEqual(statistics.fmean(scores.relevance), 0.0, places=9)
+                self.assertEqual(scores.focus, mode)
+                self.assertEqual(len(scores.adherence), 5)
+                self.assertAlmostEqual(statistics.fmean(scores.adherence), 0.0, places=9)
 
     def test_uniform_weights_without_tau(self) -> None:
         scores = scores_for(analyze_text(self.TEXT), SelectionParams(), None, UNIFORM)
         self.assertEqual(scores.weights, [1.0] * 5)
 
+    def test_dropped_material_does_not_move_the_weights(self) -> None:
+        # Adherence is normalised over the coverage universe: a dropped reference section leaves
+        # the weights and the selection of the content as they were.
+        references = "\n\n# References\n\n" + "".join(
+            f"- Author {i}. A bibliography title number {i} about zoology. Journal {i}, 19{i}0.\n" for i in range(1, 8))
+        # (a coverage target: under a ceiling the references' own marker takes room)
+        for query in (None, "alpha"):
+            for budget in (BudgetSpec(min_coverage=0.8), BudgetSpec(min_coverage=0.95)):
+                with self.subTest(query=query, budget=budget):
+                    plain, scores, _l, outcome = run_selection(self.TEXT, query=query, budget=budget)
+                    _a, with_refs, _l2, outcome_refs = run_selection(self.TEXT + references, query=query, budget=budget)
+                    n = len(plain.document.units)
+                    self.assertTrue(all(with_refs.dropped[n:]))
+                    for a, b in zip(scores.weights, with_refs.weights[:n]):
+                        self.assertAlmostEqual(a, b, places=9)
+                    self.assertEqual(with_refs.weights[n:], [0.0] * (len(with_refs.weights) - n))
+                    self.assertEqual(with_refs.adherence[n:], [0.0] * (len(with_refs.adherence) - n))
+                    self.assertEqual(outcome.kept, outcome_refs.kept[:n])
+
     def test_rank_normalisation_and_flat_cosines(self) -> None:
         analysis = analyze_text(self.TEXT)
         rank = Focus("section", 3.0, "rank")
         scores = scores_for(analysis, SelectionParams(), None, rank)
-        self.assertEqual(len(set(round(r, 9) for r in scores.relevance)), 5)
+        self.assertEqual(len(set(round(r, 9) for r in scores.adherence)), 5)
         same = analyze_text("# A\n\nSame words. Same words.")
         flat = scores_for(same, SelectionParams(), None, rank)
-        self.assertEqual(flat.relevance, [0.0, 0.0])
+        self.assertEqual(flat.adherence, [0.0, 0.0])
         flat = compute_scores(same, SelectionParams(), None)
-        self.assertEqual(flat.relevance, [0.0, 0.0])
+        self.assertEqual(flat.adherence, [0.0, 0.0])
         single = compute_scores(analyze_text("Only one."), SelectionParams(), None)
-        self.assertEqual(single.relevance, [0.0])
+        self.assertEqual(single.adherence, [0.0])
         self.assertEqual(single.weights, [1.0])
 
     def test_weights_mean_one_and_drop_excluded(self) -> None:

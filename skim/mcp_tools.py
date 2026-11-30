@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from skim.logger import log_metric
 from skim.settings import SkimSettings
 
 __all__ = ["register_tools", "format_header"]
@@ -40,12 +41,11 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
     from mcp.server.mcpserver.exceptions import ToolError
 
     from skim.api import AnalysisCache, analyze, build_params, condense, expand, render_partial
-    from skim.models import BudgetSpec
     from skim.store import ResultStore
 
     config = settings or SkimSettings.load()
     cache = AnalysisCache(_ANALYSIS_CACHE_SIZE)
-    store = ResultStore(config.state.max_results)
+    store = ResultStore.from_settings(config)
 
     def _run(call: Callable[[], str]) -> str:
         try:
@@ -130,6 +130,7 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             params = _params(length=length, max_tokens=max_tokens, atomic_policies=atomic_policies)
             result = condense(text, path=path, query=query, params=params, settings=config, language=language,
                               input_format=input_format, cache=cache, store=store)
+            log_metric(format_header(result))
             if structured:
                 return result.to_json()
             return f"{format_header(result)}\n\n{result.text}"
@@ -150,11 +151,12 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
         """Score every unit of a document without condensing it.
 
         Returns, for each unit (sentence, list item, block), its offsets, section,
-        topical adherence, coverage score, combined score and rank in the greedy
-        order. With a budget (length or max_tokens) it also returns the
-        hypothetical selection: which units would be kept, the cut groups and
-        each unit's residual (how poorly the kept text represents it). Same
-        guarantees and limits as skim_condense_text.
+        adherence to the topic (`adherence`), weighted coverage gain
+        (`coverage_gain`), combined score and rank in the greedy order. With a
+        budget (length or max_tokens) it also returns the hypothetical
+        selection: which units would be kept, the cut groups and each unit's
+        residual (how poorly the kept text represents it). Same guarantees and
+        limits as skim_condense_text.
 
         Args:
             text: The document text. Give either text or path, not both.
@@ -171,10 +173,9 @@ def register_tools(server: object, settings: SkimSettings | None = None) -> None
             The analysis as JSON.
         """
         def call() -> str:
-            params = _params(atomic_policies=atomic_policies)
-            budget = BudgetSpec(length=length, max_tokens=max_tokens)
-            result = analyze(text, path=path, query=query, params=params, budget=budget if budget.mode else None,
-                             settings=config, language=language, input_format=input_format, cache=cache)
+            params = _params(length=length, max_tokens=max_tokens, atomic_policies=atomic_policies)
+            result = analyze(text, path=path, query=query, params=params, settings=config, language=language,
+                             input_format=input_format, cache=cache)
             return result.to_json(indent=None)
 
         return _run(call)

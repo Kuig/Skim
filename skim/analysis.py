@@ -24,25 +24,36 @@ the square similarity of its units. With pieces:
   and of the block's pieces, so a sentence about one row is covered by the
   table;
 * everything else is the clipped cosine of the two vectors.
+
+**Sharing.** An analysis is read by several threads at once (the MCP server,
+GUI sessions). Its data fields never change after :func:`prepare_analysis`;
+what is computed later (query vectors, text themes, the layout, the lexical
+scores) lives in a private cache behind a lock, so each value is computed once
+even when two calls ask for it together.
 """
 from __future__ import annotations
 
 import hashlib
+import threading
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from skim.embedding import Embedder, EmbeddingCacheFile, EmbeddingClient, cache_path_for
 from skim.errors import ParameterError, SkimError
 from skim.language import LanguageResources, detect_language, resolve_language
+from skim.layout import Layout, choose_marker_style
 from skim.logger import log_info, log_save
 from skim.markdown_parser import INPUT_FORMATS, parse_document
 from skim.models import ParsedDocument
 from skim.segmentation import add_synthetic_sections
-from skim.settings import SkimSettings, apply_to_client
+from skim.settings import SkimSettings
 from skim.subunits import coverage_pieces, piece_scale
 from skim.tokens import TokenEstimator
-from skim.vector_ops import VectorBackend, get_backend
+from skim.vector_ops import VectorBackend, get_backend, weighted_direction
+
+_T = TypeVar("_T")
 
 __all__ = ["CoverageBlock", "CoveragePiece", "AnalysisData", "prepare_analysis", "detect_input_format"]
 
@@ -87,6 +98,20 @@ class CoverageBlock:
     client_scale: list[float] = field(default_factory=list)
 
 
+class _LazyCache:
+    """Values derived from an analysis on first use, computed once under a lock."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._values: dict[Hashable, Any] = {}
+
+    def get(self, key: Hashable, compute: Callable[[], _T]) -> _T:
+        with self._lock:
+            if key not in self._values:
+                self._values[key] = compute()
+            return self._values[key]
+
+
 @dataclass
 class AnalysisData:
     """Everything the selection phase needs, computed once per document.
@@ -107,6 +132,7 @@ class AnalysisData:
         pieces: Coverage pieces of large tables and code blocks.
         piece_vectors: Their normalised vectors (backend matrix), ``None``
             without pieces.
+        real_sections: The nearest non-synthetic section of every unit.
     """
 
     document: ParsedDocument
@@ -123,8 +149,8 @@ class AnalysisData:
     source_path: Path | None = None
     pieces: list[CoveragePiece] = field(default_factory=list)
     piece_vectors: Any = None
-    _query_vectors: dict[str, list[float]] = field(default_factory=dict, repr=False)
-    _text_themes: tuple[dict[int, list[float]], list[float] | None] | None = field(default=None, repr=False)
+    real_sections: list[int] = field(default_factory=list)
+    _cache: _LazyCache = field(default_factory=_LazyCache, repr=False, compare=False)
 
     @property
     def provider(self) -> str:
@@ -141,13 +167,25 @@ class AnalysisData:
         """Embedding device, ``"n/a"`` for providers other than Ollama."""
         return self.embedder.device
 
+    def memo(self, key: Hashable, compute: Callable[[], _T]) -> _T:
+        """A value derived from this analysis, computed by ``compute`` on first use and kept.
+
+        Args:
+            key: Name of the value; callers outside this module use their
+                module name as a prefix.
+            compute: Computes the value; it must depend only on the analysis.
+        """
+        return self._cache.get(key, compute)
+
     def query_vector(self, query: str) -> list[float]:
         """Return the normalised vector of a query, embedding it at most once."""
-        key = query.strip()
-        if key not in self._query_vectors:
-            raw = self.embedder.embed_query(key, self.estimator)
-            self._query_vectors[key] = self.backend.normalize(raw)
-        return self._query_vectors[key]
+        return self.memo(("query", query),
+                         lambda: self.backend.normalize(self.embedder.embed_query(query, self.estimator)))
+
+    def layout(self) -> Layout:
+        """Geometry of the document for rendering and cost (see :mod:`skim.layout`), built once."""
+        return self.memo("layout", lambda: Layout(self.document, self.estimator, self.real_sections,
+                                                  choose_marker_style(self.document.text)))
 
     def text_themes(self) -> tuple[dict[int, list[float]], list[float] | None]:
         """Topic vectors embedded from the text: the document and section themes.
@@ -167,34 +205,26 @@ class AnalysisData:
         Raises:
             SkimError: The passage vectors and the unit vectors differ in size.
         """
-        if self._text_themes is not None:
-            return self._text_themes
+        return self.memo("text_themes", self._embed_text_themes)
+
+    def _embed_text_themes(self) -> tuple[dict[int, list[float]], list[float] | None]:
         doc = self.document
         members: dict[int, list[int]] = {}
         for unit in doc.units:
             if not unit.reference and unit.kind != "front_matter":
-                members.setdefault(self.real_section_of(unit.id), []).append(unit.id)
+                members.setdefault(self.real_sections[unit.id], []).append(unit.id)
         texts = {section: self._section_text(section, ids) for section, ids in members.items()}
-        sections: dict[int, list[float]] = {}
-        if texts:
-            unique = list(dict.fromkeys(texts.values()))
-            raws = self.embedder.embed_passages(unique, self.estimator)
-            dims = len(self.backend.row(self.vectors, 0))
-            if any(len(raw) != dims for raw in raws):
-                raise SkimError(f"Passage vectors do not have the {dims} dimensions of the unit vectors.")
-            vectors = {text: self.backend.normalize(raw) for text, raw in zip(unique, raws)}
-            sections = {section: vectors[text] for section, text in texts.items()}
-        if not sections:
-            self._text_themes = ({}, None)
-            return self._text_themes
-        dims = len(next(iter(sections.values())))
-        total = [0.0] * dims
-        for section, vector in sections.items():
-            weight = len(texts[section])
-            for k in range(dims):
-                total[k] += weight * vector[k]
-        self._text_themes = (sections, self.backend.normalize(total))
-        return self._text_themes
+        if not texts:
+            return {}, None
+        unique = list(dict.fromkeys(texts.values()))
+        raws = self.embedder.embed_passages(unique, self.estimator)
+        dims = len(self.backend.row(self.vectors, 0))
+        if any(len(raw) != dims for raw in raws):
+            raise SkimError(f"Passage vectors do not have the {dims} dimensions of the unit vectors.")
+        vectors = {text: self.backend.normalize(raw) for text, raw in zip(unique, raws)}
+        sections = {section: vectors[text] for section, text in texts.items()}
+        document = weighted_direction([sections[s] for s in sections], [len(texts[s]) for s in sections])
+        return sections, document
 
     def _section_text(self, section_id: int, ids: list[int]) -> str:
         doc = self.document
@@ -216,10 +246,18 @@ class AnalysisData:
 
     def real_section_of(self, unit_id: int) -> int:
         """The nearest non-synthetic section containing a unit."""
-        section = self.document.sections[self.document.units[unit_id].section_id]
+        return self.real_sections[unit_id]
+
+
+def _real_sections(doc: ParsedDocument) -> list[int]:
+    """The nearest non-synthetic section of every unit."""
+    result = []
+    for unit in doc.units:
+        section = doc.sections[unit.section_id]
         while section.synthetic and section.parent_id is not None:
-            section = self.document.sections[section.parent_id]
-        return section.id
+            section = doc.sections[section.parent_id]
+        result.append(section.id)
+    return result
 
 
 def detect_input_format(path: str | Path | None) -> str:
@@ -259,15 +297,7 @@ def prepare_analysis(
     fmt = input_format or detect_input_format(source_path)
     if fmt not in INPUT_FORMATS:
         raise ParameterError(f"Unknown input format '{fmt}', expected one of {INPUT_FORMATS}.")
-    if language is None:
-        code = detect_language(text, settings.segmentation.default_language, settings.languages)
-    elif language in settings.languages:
-        code = language
-    else:
-        raise ParameterError(
-            f"Language '{language}' has no entry in the settings (known: {', '.join(sorted(settings.languages))})."
-        )
-    resources = resolve_language(code, settings.languages)
+    resources = _language(text, language, settings)
     estimator = TokenEstimator(resources.token_chars)
     backend = get_backend(settings.implementation)
     doc = parse_document(
@@ -275,13 +305,8 @@ def prepare_analysis(
         split_list_items=settings.segmentation.split_list_items,
         reference_headings=settings.segmentation.reference_headings,
     )
-    if client is None:
-        apply_to_client(settings.embedding)
     embedder = Embedder(settings.embedding, client)
-    warnings: list[str] = []
-    profile_warning = embedder.profile_warning()
-    if profile_warning:
-        warnings.append(profile_warning)
+    warnings = [note for note in (embedder.profile_warning(),) if note]
     pieces = [
         CoveragePiece(unit.id, piece)
         for unit in doc.units
@@ -298,7 +323,6 @@ def prepare_analysis(
     doc, segment_warnings = add_synthetic_sections(doc, vectors, backend, settings.segmentation)
     warnings.extend(segment_warnings)
     blocks, block_of, local_index = _blocks(doc, vectors, backend, pieces, piece_vectors)
-    digest = hashlib.sha256((key + "\0" + text).encode("utf-8")).hexdigest()
     return AnalysisData(
         document=doc,
         vectors=vectors,
@@ -309,12 +333,30 @@ def prepare_analysis(
         estimator=estimator,
         resources=resources,
         embedder=embedder,
-        embedding_key=digest,
+        embedding_key=hashlib.sha256((key + "\0" + text).encode("utf-8")).hexdigest(),
         warnings=warnings,
         source_path=Path(source_path) if source_path is not None else None,
         pieces=pieces,
         piece_vectors=piece_vectors,
+        real_sections=_real_sections(doc),
     )
+
+
+def _language(text: str, language: str | None, settings: SkimSettings) -> LanguageResources:
+    """Resources of the given language, or of the detected one.
+
+    Raises:
+        ParameterError: The language has no entry in the settings.
+    """
+    if language is None:
+        code = detect_language(text, settings.segmentation.default_language, settings.languages)
+    elif language in settings.languages:
+        code = language
+    else:
+        raise ParameterError(
+            f"Language '{language}' has no entry in the settings (known: {', '.join(sorted(settings.languages))})."
+        )
+    return resolve_language(code, settings.languages)
 
 
 def _embed(

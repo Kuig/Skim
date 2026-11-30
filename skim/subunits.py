@@ -12,9 +12,11 @@ rows or lines are already said by the prose around it weighs little.
 * **Code**: the lines without the fences are grouped the same way. Blank
   lines never form a piece.
 
-Each piece is cleaned by :func:`~skim.markdown_parser.build_embed_text`, like
-the block itself. A block that fits in one piece, and every other kind, gets
-no pieces: it stays one unit of coverage.
+Each piece is cleaned by :func:`~skim.markdown_text.build_embed_text`, like
+the block itself, and its lines are read with the same fence and table-row
+rules, so pieces and block are embedded from the same text. A block that fits
+in one piece, and every other kind, gets no pieces: it stays one unit of
+coverage.
 
 **Weight cap.** All the pieces of a block weigh together at most
 :data:`MAX_PIECE_WEIGHT` units' worth: with ``k`` pieces each gets
@@ -24,9 +26,7 @@ reference, a listing) does not outweigh the prose of its section.
 """
 from __future__ import annotations
 
-import re
-
-from skim.markdown_parser import build_embed_text
+from skim.markdown_text import build_embed_text, strip_fences, table_rows
 from skim.tokens import TokenEstimator
 
 __all__ = ["MAX_PIECE_WEIGHT", "PIECE_KINDS", "PIECE_TOKENS", "coverage_pieces", "piece_scale"]
@@ -36,10 +36,6 @@ PIECE_TOKENS = 40
 """Size of a coverage piece in estimated tokens; a block longer than this gets pieces (0 disables them)."""
 MAX_PIECE_WEIGHT = 2.0
 """Largest total weight of a block's pieces, in units' worth."""
-
-_QUOTE_PREFIX_RE = re.compile(r"^[ \t]*(?:>[ \t]?)+")
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
-_TABLE_DELIM_RE = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
 
 
 def piece_scale(count: int) -> float:
@@ -62,20 +58,16 @@ def coverage_pieces(kind: str, raw: str, estimator: TokenEstimator) -> list[str]
     target_tokens = PIECE_TOKENS
     if target_tokens <= 0 or kind not in PIECE_KINDS:
         return []
-    lines = [_QUOTE_PREFIX_RE.sub("", line) for line in raw.splitlines()]
+    lines = raw.splitlines()
     if kind == "table":
-        if len(lines) < 2:
+        rows = table_rows(lines)
+        if len(rows) < 2:
             return []
-        header = lines[0]
-        body = [line for line in lines[1:] if line.strip() and not _TABLE_DELIM_RE.match(line)]
+        header, body = rows[0], rows[1:]
         groups = _group(body, estimator, target_tokens)
         texts = [build_embed_text("table", "\n".join([header, *group])) for group in groups]
     else:
-        if lines and _FENCE_RE.match(lines[0]):
-            lines = lines[1:]
-            if lines and _FENCE_RE.match(lines[-1]) and not lines[-1].strip().strip("`~"):
-                lines = lines[:-1]
-        groups = _group(lines, estimator, target_tokens)
+        groups = _group(strip_fences(lines), estimator, target_tokens)
         texts = [build_embed_text("code", "\n".join(group)) for group in groups]
     return texts if len(texts) > 1 else []
 

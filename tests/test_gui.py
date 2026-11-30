@@ -16,8 +16,19 @@ from skim import logger
 from skim.api import condense
 from skim.gui.file_dialog import pick_document
 from skim.gui.parameter_help import HELP, policy_help
-from skim.gui.view_model import build_segments, group_heat, heat_values, output_name, output_text, unit_details
+from skim.gui.view_model import (
+    budget_start,
+    build_segments,
+    group_heat,
+    heat_values,
+    heatmap_caption,
+    on_grid,
+    output_name,
+    resolved_caption,
+    unit_details,
+)
 from skim.models import BudgetSpec, SelectionParams
+from skim.settings import DEFAULT_LENGTH_TARGETS, QUERY_LENGTH_RATIOS
 from skim.store import ResultStore
 
 from fake_embedder import FakeEmbeddingClient
@@ -45,7 +56,7 @@ def _result(params: SelectionParams | None = None):
 class ViewModelTest(unittest.TestCase):
     def test_heat_values(self) -> None:
         _analysis, result = _result()
-        for mode in ("coverage", "relevance", "combined"):
+        for mode in ("coverage", "adherence", "combined"):
             with self.subTest(mode=mode):
                 values = [v for v in heat_values(result.units, mode) if v is not None]
                 self.assertTrue(all(0 <= v <= 1 for v in values))
@@ -103,16 +114,31 @@ class ViewModelTest(unittest.TestCase):
     def test_output(self) -> None:
         _analysis, result = _result()
         first = result.groups[0].id
-        self.assertEqual(output_text(DOC, result, [], False), result.text)
-        opened = output_text(DOC, result, [first], False)
+        self.assertEqual(result.render(), result.text)
+        opened = result.render([first])
         self.assertNotIn(f"[…#{first} ", opened)
-        plain = output_text(DOC, result, [], True)
+        plain = result.render(plain=True)
         self.assertNotIn("[…#", plain)
         self.assertEqual(plain.count("[...]"), len(result.groups))
-        self.assertEqual(output_text(DOC, result, [g.id for g in result.groups], True), DOC)
+        self.assertEqual(result.render([g.id for g in result.groups], plain=True), DOC)
         self.assertEqual(output_name(Path("notes/doc.md"), "markdown"), "doc.skim.md")
         self.assertEqual(output_name("a/b.txt", "text"), "b.skim.txt")
         self.assertEqual(output_name(None, "markdown"), "document.skim.md")
+
+    def test_captions_and_starting_values(self) -> None:
+        self.assertEqual(resolved_caption(BudgetSpec(ratio=0.2), True), "Ceiling 20% of the original (query).")
+        self.assertEqual(resolved_caption(BudgetSpec(min_coverage=0.87), False), "Coverage target 0.87 for this model.")
+        self.assertEqual(on_grid(0.8149, 0.65, 0.99, 0.005), 0.815)
+        self.assertEqual(on_grid(2.0, 0.05, 1.0, 0.05), 1.0)
+        self.assertIn("closer to the topic", heatmap_caption("adherence"))
+        _analysis, result = _result()
+        report = result.report
+        self.assertEqual(budget_start(BudgetSpec(ratio=0.3), "ratio", report), 0.3)
+        self.assertEqual(budget_start(BudgetSpec(min_coverage=0.9), "ratio", report), report.ratio)
+        self.assertEqual(budget_start(BudgetSpec(min_coverage=0.9), "max_tokens", report), report.result_tokens)
+        self.assertEqual(budget_start(BudgetSpec(ratio=0.3), "min_coverage", None), DEFAULT_LENGTH_TARGETS["medium"])
+        self.assertEqual(budget_start(BudgetSpec(min_coverage=0.9), "ratio", None), QUERY_LENGTH_RATIOS["medium"])
+        self.assertEqual(budget_start(BudgetSpec(), "max_tokens", None), 1000)
 
     def test_unit_details(self) -> None:
         _analysis, result = _result()
@@ -217,7 +243,9 @@ class AppTest(unittest.TestCase):
         at.button(key="analyse").click().run()
         self.assertFalse(at.exception)
         analysis = at.session_state["analysis"]
-        self.assertIsNotNone(analysis._text_themes)  # embedded during the analysis, not by the selection
+        # embedded during the analysis, not by the selection: asking again embeds nothing
+        with mock.patch.object(analysis.embedder, "embed_passages", side_effect=AssertionError("re-embedded")):
+            analysis.text_themes()
         # the report comes first; the analysis box, with its log, sits below everything else
         body, log_area = list(at.main.children.values())
         self.assertEqual(len(body.metric), 7)
@@ -247,7 +275,7 @@ class AppTest(unittest.TestCase):
         self.assertEqual([h.value for h in at.sidebar.header], ["Skim"])
         self.assertEqual(len(at.title), 0)
         first = at.session_state["result"]
-        self.assertEqual((first.report.budget_length, first.report.theme_mode), ("medium", "section"))
+        self.assertEqual((first.report.budget_length, first.report.focus), ("medium", "section"))
         at.segmented_control(key="length").set_value("short").run()
         self.assertEqual(at.session_state["result"].report.budget_length, "short")
         self.assertNotEqual(first.result_id, at.session_state["result"].result_id)
@@ -259,7 +287,7 @@ class AppTest(unittest.TestCase):
         self._apply_query(at, "cosine similarity")
         self.assertFalse(at.exception)
         report = at.session_state["result"].report
-        self.assertEqual((report.query, report.theme_mode), ("cosine similarity", "query"))
+        self.assertEqual((report.query, report.focus), ("cosine similarity", "query"))
         at.toggle(key="condensed").set_value(True).run()
         at.segmented_control(key="heatmap_mode").set_value("residual").run()
         at.toggle(key="weighted_residual").set_value(True).run()
@@ -419,12 +447,13 @@ class AppTest(unittest.TestCase):
         self.assertEqual(menu.options, ["embeddinggemma:latest", "all-minilm", "mystery", "wide"])
         self.assertIn("is not offered by 'ollama' now", " ".join(c.value for c in at.sidebar.caption))
         menu.set_value("all-minilm").run()
-        self.assertIn("No profile for 'all-minilm': no prefixes and the 512-token context reported by 'ollama'",
-                      " ".join(c.value for c in at.sidebar.caption))
+        # the same note the analysis report gives
+        self.assertIn("No profile for embedding model 'all-minilm': no prefixes, context of 512 tokens "
+                      "(as reported by 'ollama').", " ".join(c.value for c in at.sidebar.caption))
         at.selectbox(key="embedding_model").set_value("mystery").run()
-        self.assertIn("no prefixes and a 2048-token context", " ".join(c.value for c in at.sidebar.caption))
+        self.assertIn("no prefixes, context assumed 2048 tokens", " ".join(c.value for c in at.sidebar.caption))
         at.selectbox(key="embedding_model").set_value("wide").run()
-        self.assertIn("a 8192-token context ('ollama' reports 262144, capped)",
+        self.assertIn("context of 8192 tokens ('ollama' reports 262144, capped by embedding.max_reported_context)",
                       " ".join(c.value for c in at.sidebar.caption))
 
     def test_embedding_model_typed_when_listing_fails(self) -> None:
@@ -438,12 +467,56 @@ class AppTest(unittest.TestCase):
         at.button(key="analyse").click().run()
         self.assertEqual(at.session_state["result"].report.model, "mxbai-embed-large")
 
+    def test_provider_failures_are_shown_not_raised(self) -> None:
+        at = self._app()
+        at.text_input(key="source_path").set_value(str(self.doc))
+        with mock.patch.object(FakeEmbeddingClient, "embed_batch", side_effect=ConnectionError("refused")):
+            at.button(key="analyse").click().run()
+        self.assertFalse(at.exception)
+        self.assertTrue(any("EmbeddingProviderError" in e.value and "refused" in e.value for e in at.error))
+        at.button(key="analyse").click().run()
+        self.assertIsNotNone(at.session_state["result"])
+        # a new query is embedded during the selection: its failure is shown once, not retried
+        with mock.patch.object(FakeEmbeddingClient, "embed_one", side_effect=ConnectionError("refused")) as embed:
+            self._apply_query(at, "a new query")
+            at.run()
+        self.assertFalse(at.exception)
+        self.assertEqual(embed.call_count, 1)
+        self.assertTrue(any("EmbeddingProviderError" in e.value for e in at.error))
+
+    def test_unreadable_settings_fall_back_to_defaults(self) -> None:
+        self.config.write_text("{not json", encoding="utf-8")
+        at = self._app()
+        self.assertFalse(at.exception)
+        self.assertTrue(any("ConfigurationError" in e.value for e in at.error))
+        self.assertEqual(at.segmented_control(key="length").value, "medium")
+
+    def test_presets_follow_the_analysed_model(self) -> None:
+        at = self._app()
+        captions = lambda: " ".join(c.value for c in at.sidebar.caption)  # noqa: E731
+        at.text_input(key="source_path").set_value(str(self.doc))
+        at.button(key="analyse").click().run()
+        self.assertIn("Coverage target 0.87 for this model.", captions())
+        # another model chosen but not analysed yet: the selection still uses bge-m3's targets
+        at.selectbox(key="embedding_model").set_value("embeddinggemma:latest").run()
+        self.assertIn("Coverage target 0.87 for this model.", captions())
+        self.assertEqual(at.session_state["result"].report.budget_value, 0.87)
+
+    def test_results_are_not_saved_next_to_the_document(self) -> None:
+        self.config.write_text(json.dumps({"implementation": "python", "state": {"sidecar": True}}), encoding="utf-8")
+        at = self._app()
+        at.text_input(key="source_path").set_value(str(self.doc))
+        at.button(key="analyse").click().run()
+        at.segmented_control(key="length").set_value("short").run()
+        self.assertFalse(at.exception)
+        self.assertEqual(sorted(p.name for p in self.doc.parent.iterdir()), ["config.json", "doc.md"])
+
     def test_missing_file_reports_error(self) -> None:
         at = self._app()
         at.text_input(key="source_path").set_value(str(self.doc.with_name("missing.md")))
         at.button(key="analyse").click().run()
         self.assertFalse(at.exception)
-        self.assertTrue(any("FileNotFoundError" in e.value for e in at.error))
+        self.assertTrue(any("Input file not found" in e.value for e in at.error))
 
 
 if __name__ == "__main__":

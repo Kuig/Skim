@@ -20,8 +20,9 @@ from pathlib import Path
 from typing import Any
 
 from skim.errors import ConfigurationError, ParameterError
-from skim.logger import log_save, log_warning
-from skim.models import LENGTHS, BudgetSpec, SelectionParams
+from skim.logger import log_save
+from skim.models import DEFAULT_LENGTH, LENGTHS, BudgetSpec, SelectionParams
+from skim.serialization import known_fields
 
 __all__ = [
     "CONFIG_FILENAME",
@@ -29,6 +30,7 @@ __all__ = [
     "IMPLEMENTATIONS",
     "OVERSIZE_POLICIES",
     "QUERY_LENGTH_RATIOS",
+    "TYPICAL_LENGTH_SHARES",
     "DEFAULT_LENGTH_TARGETS",
     "ModelProfile",
     "EmbeddingSettings",
@@ -37,7 +39,7 @@ __all__ = [
     "StateSettings",
     "SkimSettings",
     "resolve_config_path",
-    "apply_to_client",
+    "describe_length_presets",
 ]
 
 CONFIG_FILENAME = "config.json"
@@ -56,6 +58,22 @@ The same for every model: with a query the coverage saturates quickly, so the
 presets are lengths rather than coverage targets.
 """
 
+TYPICAL_LENGTH_SHARES: dict[str, float] = {"short": 0.4, "medium": 0.55, "long": 0.7}
+"""Share of a typical document each length preset keeps without a query.
+
+What a profile's ``length_targets`` are calibrated for; a given document
+comes out shorter or longer, since the preset is a coverage target.
+"""
+
+
+def describe_length_presets() -> str:
+    """One-line meaning of the length presets, for help texts."""
+    def shares(values: dict[str, float]) -> str:
+        return "/".join(f"{round(values[name] * 100)}" for name in LENGTHS)
+
+    return (f"short/medium/long keep about {shares(TYPICAL_LENGTH_SHARES)}% of a typical document without a "
+            f"query, {shares(QUERY_LENGTH_RATIOS)}% of it with one")
+
 
 @dataclass
 class ModelProfile:
@@ -68,8 +86,9 @@ class ModelProfile:
             as ``num_ctx`` and used to keep over-long units out of batches.
         length_targets: Coverage target (``min_coverage``) of each length
             preset for a call without a query, calibrated so that ``short``,
-            ``medium`` and ``long`` keep about 40, 55 and 70% of a typical
-            document. ``None`` uses :data:`DEFAULT_LENGTH_TARGETS`.
+            ``medium`` and ``long`` keep about the shares of a typical
+            document in :data:`TYPICAL_LENGTH_SHARES`. ``None`` uses
+            :data:`DEFAULT_LENGTH_TARGETS`.
     """
 
     document_prefix: str = ""
@@ -178,6 +197,40 @@ class EmbeddingSettings:
             return ModelProfile(), False
         return self.models[key], True
 
+    def effective_profile(
+        self, model: str | None = None, reported: int | None = None, reason: str = "",
+    ) -> tuple[ModelProfile, str | None]:
+        """The profile actually used for a model, and a note when it has no profile.
+
+        A model with a profile uses it as is. A model without one has no
+        prefixes and the context the provider reports, capped at
+        :attr:`max_reported_context`, or a conservative default when the
+        provider reports none.
+
+        Args:
+            model: Model name; defaults to :attr:`model`.
+            reported: Context the provider reports for the model, if known.
+            reason: Why the context is unknown, for the note.
+
+        Returns:
+            The profile, and ``None`` for a model with a profile or else a
+            one-line note saying what is assumed.
+        """
+        profile, found = self.profile(model)
+        if found:
+            return profile, None
+        name = model or self.model
+        if reported:
+            context = min(reported, self.max_reported_context)
+            profile = replace(profile, context_tokens=context)
+            source = f"as reported by '{self.provider}'"
+            if reported > context:
+                source = f"'{self.provider}' reports {reported}, capped by embedding.max_reported_context"
+            return profile, f"No profile for embedding model '{name}': no prefixes, context of {context} tokens ({source})."
+        why = reason or f"not reported by '{self.provider}'"
+        return profile, (f"No profile for embedding model '{name}': no prefixes, context assumed "
+                         f"{profile.context_tokens} tokens ({why}).")
+
     def profile_key(self, model: str | None = None) -> str | None:
         """Key of the profile that applies to a model, or ``None``.
 
@@ -257,6 +310,10 @@ class StateSettings:
     max_results: int = 64
 
 
+def _default_selection() -> SelectionParams:
+    return SelectionParams(budget=BudgetSpec(length=DEFAULT_LENGTH))
+
+
 @dataclass
 class SkimSettings:
     """All settings of Skim.
@@ -277,7 +334,7 @@ class SkimSettings:
     implementation: str = "auto"
     segmentation: SegmentationSettings = field(default_factory=SegmentationSettings)
     languages: dict[str, LanguageProfile] = field(default_factory=_default_languages)
-    selection: SelectionParams = field(default_factory=SelectionParams)
+    selection: SelectionParams = field(default_factory=_default_selection)
     state: StateSettings = field(default_factory=StateSettings)
 
     def selection_defaults(self) -> SelectionParams:
@@ -298,28 +355,36 @@ class SkimSettings:
         profile, _found = self.embedding.profile(model)
         return dict(profile.length_targets or DEFAULT_LENGTH_TARGETS)
 
-    def resolve_budget(self, budget: BudgetSpec, model: str | None = None, has_query: bool = False) -> BudgetSpec:
-        """Turn a length preset into the budget the selection applies.
+    def requested_budget(self, budget: BudgetSpec) -> BudgetSpec:
+        """The budget a call asks for: ``budget``, else the settings' one, else the :data:`DEFAULT_LENGTH` preset."""
+        for candidate in (budget, self.selection.budget):
+            if candidate.mode is not None:
+                return replace(candidate)
+        return BudgetSpec(length=DEFAULT_LENGTH)
 
-        Without a query a preset becomes the model's coverage target (see
-        :meth:`length_targets`); with one it becomes a ceiling from
+    def resolve_budget(self, budget: BudgetSpec, model: str | None = None, has_query: bool = False) -> BudgetSpec:
+        """Turn the requested budget into the one the selection applies.
+
+        An empty budget is first replaced as :meth:`requested_budget` says.
+        Without a query a length preset becomes the model's coverage target
+        (see :meth:`length_targets`); with one it becomes a ceiling from
         :data:`QUERY_LENGTH_RATIOS`, the same for every model. Any other
-        budget is returned unchanged; an empty one counts as ``medium``.
+        budget is returned unchanged.
 
         Args:
-            budget: The requested budget.
+            budget: The requested budget, possibly empty.
             model: Embedding model name; defaults to ``embedding.model``.
             has_query: Whether the call has a query.
 
         Returns:
             A budget with ``ratio``, ``max_tokens`` or ``min_coverage`` set.
         """
-        if budget.mode not in (None, "length"):
-            return replace(budget)
-        length = budget.length or "medium"
+        budget = self.requested_budget(budget)
+        if budget.length is None:
+            return budget
         if has_query:
-            return BudgetSpec(ratio=QUERY_LENGTH_RATIOS[length])
-        return BudgetSpec(min_coverage=self.length_targets(model)[length])
+            return BudgetSpec(ratio=QUERY_LENGTH_RATIOS[budget.length])
+        return BudgetSpec(min_coverage=self.length_targets(model)[budget.length])
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> SkimSettings:
@@ -501,16 +566,9 @@ def _build(cls: type, data: Any, where: str) -> Any:
                 "per length preset in length_targets."
             )
     hints = typing.get_type_hints(cls)
-    known = {f.name: f for f in fields(cls)}
-    unknown = sorted(set(data) - set(known))
-    if unknown:
-        log_warning(f"Ignoring unknown keys in {where}: {', '.join(unknown)}")
-    kwargs: dict[str, Any] = {}
-    for name, value in data.items():
-        if name not in known:
-            continue
-        kwargs[name] = _convert(hints[name], known[name], value, f"{where}.{name}")
-    return cls(**kwargs)
+    by_name = {f.name: f for f in fields(cls)}
+    return cls(**{name: _convert(hints[name], by_name[name], value, f"{where}.{name}")
+                  for name, value in known_fields(cls, data, where).items()})
 
 
 def _field_default(fld: Any) -> Any:
@@ -523,6 +581,10 @@ def _field_default(fld: Any) -> Any:
 
 def _convert(hint: Any, fld: Any, value: Any, where: str) -> Any:
     if is_dataclass(hint):
+        # a section starts from the field's own default, so a key it leaves out keeps that default
+        default = _field_default(fld)
+        if isinstance(value, dict) and is_dataclass(default):
+            value = {**asdict(default), **value}
         return _build(hint, value, where)
     origin = typing.get_origin(hint)
     if origin is dict:
@@ -541,35 +603,3 @@ def _convert(hint: Any, fld: Any, value: Any, where: str) -> Any:
                 merged[key] = entry
         return merged
     return value
-
-
-_applied: tuple[Any, ...] | None = None
-
-
-def apply_to_client(settings: EmbeddingSettings) -> None:
-    """Register the provider endpoint and timeout with UnifiedAiClient.
-
-    Only ``url`` and ``timeout`` are registered, and only when set: they are
-    provider-wide, and leaving them unset keeps whatever the host process
-    registered. Model options (device, ``keep_alive``, ``num_ctx``) are never
-    registered, because the client would also apply them to chat models; they
-    travel with each embedding request instead. Registration happens at most
-    once per distinct value.
-
-    Args:
-        settings: The embedding settings in force.
-    """
-    global _applied
-    current = (settings.provider, settings.url, settings.timeout)
-    if current == _applied:
-        return
-    options: dict[str, Any] = {}
-    if settings.url is not None:
-        options["url"] = settings.url
-    if settings.timeout is not None:
-        options["timeout"] = settings.timeout
-    if options:
-        from unified_ai_client import configure_provider
-
-        configure_provider(settings.provider, **options)
-    _applied = current

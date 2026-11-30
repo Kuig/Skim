@@ -82,7 +82,7 @@ The topic the selection follows is not a setting: the presence of a query choose
 
 | Key | Default | Description |
 |---|---|---|
-| `budget` | `{"length": "medium"}` | One of `length` (`short`, `medium`, `long`; see the presets above), `ratio` (0 to 1], `max_tokens`, `min_coverage` (0 to 1]. With a query, `min_coverage` is reached with very little text, because the weights concentrate on a few units: prefer a length or a ceiling. |
+| `budget` | `{"length": "medium"}` | One of `length` (`short`, `medium`, `long`; see the presets above), `ratio` (0 to 1], `max_tokens`, `min_coverage` (0 to 1]. The budget of a condensation that gives none; an analysis (`analyze`) selects only when its call gives a budget. With a query, `min_coverage` is reached with very little text, because the weights concentrate on a few units: prefer a length or a ceiling. |
 | `lexical_weight` | `0.5` | Weight of the bonus for rare terms, numbers and capitalised words. The bonus is scaled by the unit's topic weight, so it only rewards on-topic units. A unit is dependent when it opens with a connective of its language, or when it is a later sentence of a list item split into sentences. A dependent unit whose predecessor is cut gets no coverage gain, only its lexical bonus, so it is kept after its predecessor or not at all. |
 | `atomic_policies` | see below | `keep`, `drop` or `select` per atomic block kind, and for `references`. |
 
@@ -94,5 +94,7 @@ Default policies: `code`, `table`, `math` and `html` are `select`; `image` is `k
 
 | Key | Default | Description |
 |---|---|---|
-| `sidecar` | `false` | Also save each result to `<document>.skim-<result_id>.json` so it can be expanded after a restart (MCP `skim_expand_groups` with `path`). |
+| `sidecar` | `false` | Also save each result to `<document>.skim-<result_id>.json` so it can be expanded after a restart (MCP `skim_expand_groups` with `path`). The CLI and the MCP server follow it; the GUI never saves results. A sidecar that cannot be written only costs a warning. |
 | `max_results` | `64` | Results kept in memory for `expand`. |
+
+**Sidecar files and the MCP server.** An MCP client may give any `path` the server's account can read. With `state.sidecar` or `embedding.cache_sidecar` on, the server also writes `<document>.skim-….json` next to that document, wherever it is. Leave both off for a server whose clients you do not trust with write access next to the files they name.

@@ -11,6 +11,7 @@ from skim.settings import DEFAULT_LENGTH_TARGETS, QUERY_LENGTH_RATIOS, SkimSetti
 from skim.store import ResultStore
 
 from fake_embedder import FakeEmbeddingClient
+from support import make_settings
 from test_api import DOC
 from test_interfaces import InterfaceTestCase
 
@@ -20,9 +21,6 @@ BUILT_IN = {
     "embeddinggemma-2:270m": (0.89, 0.93, 0.955),
 }
 
-
-def settings_with(**data) -> SkimSettings:
-    return SkimSettings.from_dict({"implementation": "python", **data})
 
 
 class ResolveBudgetTest(unittest.TestCase):
@@ -48,13 +46,13 @@ class ResolveBudgetTest(unittest.TestCase):
         for index, length in enumerate(LENGTHS):
             mean = sum(targets[index] for targets in BUILT_IN.values()) / len(BUILT_IN)
             self.assertAlmostEqual(DEFAULT_LENGTH_TARGETS[length], mean, delta=0.0025 + 1e-9)
-        settings = settings_with(embedding={"models": {"plain": {"context_tokens": 512}}})
+        settings = make_settings(embedding={"models": {"plain": {"context_tokens": 512}}})
         for model in ("unknown-model", "plain"):
             with self.subTest(model=model):
                 self.assertEqual(settings.length_targets(model), DEFAULT_LENGTH_TARGETS)
 
     def test_file_profile_targets(self) -> None:
-        settings = settings_with(embedding={"models": {
+        settings = make_settings(embedding={"models": {
             "bge-m3": {"length_targets": {"short": 0.7, "medium": 0.8, "long": 0.9}},
             "mine": {"length_targets": {"short": 0.5, "medium": 0.6, "long": 0.7}},
         }})
@@ -84,20 +82,20 @@ class CondenseTest(unittest.TestCase):
         logger.set_backend("console")
 
     def run_condense(self, query=None, settings=None, **values):
-        settings = settings or settings_with()
+        settings = settings or make_settings()
         return condense(DOC, query=query, params=build_params(settings, **values), settings=settings,
                         client=FakeEmbeddingClient(), store=self.store).report
 
     def test_the_query_switches_focus_and_preset(self) -> None:
         plain = self.run_condense()
-        self.assertEqual((plain.theme_mode, plain.budget_length, plain.budget_mode, plain.budget_value),
+        self.assertEqual((plain.focus, plain.budget_length, plain.budget_mode, plain.budget_value),
                          ("section", "medium", "min_coverage", 0.87))
         self.assertEqual(plain.params.budget, BudgetSpec(min_coverage=0.87))
         query = self.run_condense(query="cosine similarity")
-        self.assertEqual((query.theme_mode, query.budget_length, query.budget_mode, query.budget_value),
+        self.assertEqual((query.focus, query.budget_length, query.budget_mode, query.budget_value),
                          ("query", "medium", "ratio", 0.3))
         blank = self.run_condense(query="   ")
-        self.assertEqual((blank.theme_mode, blank.budget_mode), ("section", "min_coverage"))
+        self.assertEqual((blank.focus, blank.budget_mode), ("section", "min_coverage"))
 
     def test_presets_and_explicit_budgets(self) -> None:
         short = self.run_condense(length="short")
@@ -105,7 +103,7 @@ class CondenseTest(unittest.TestCase):
         explicit = self.run_condense(min_coverage=0.6)
         self.assertEqual((explicit.budget_length, explicit.budget_mode, explicit.budget_value),
                          (None, "min_coverage", 0.6))
-        default = self.run_condense(settings=settings_with(selection={"budget": {"length": "long"}}))
+        default = self.run_condense(settings=make_settings(selection={"budget": {"length": "long"}}))
         self.assertEqual((default.budget_length, default.budget_value), ("long", 0.925))
 
     def test_longer_presets_keep_more(self) -> None:

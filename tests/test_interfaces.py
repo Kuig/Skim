@@ -44,7 +44,7 @@ class InterfaceTestCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         self.doc = self.dir / "doc.md"
-        self.doc.write_text(DOC, encoding="utf-8")
+        self.doc.write_bytes(DOC.encode("utf-8"))  # LF on every platform: files are read as they are
         self.config = self.dir / "config.json"
         self.config.write_text(json.dumps({"implementation": "python"}), encoding="utf-8")
         patcher = mock.patch("skim.embedding.UacEmbeddingClient", side_effect=fake_client_factory)
@@ -55,17 +55,24 @@ class InterfaceTestCase(unittest.TestCase):
         logger.set_backend("console")
         self.tmp.cleanup()
 
-    def cli(self, *argv: str, stdin: str | None = None) -> tuple[int, str, str]:
-        out, err = io.StringIO(), io.StringIO()
+    def cli(self, *argv: str, stdin: str | bytes | None = None) -> tuple[int, str, str]:
+        """Run the command line in process, with byte streams like a real console's."""
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="")
+        err = io.StringIO()
         code = 0
-        stdin_patch = mock.patch.object(sys, "stdin", io.StringIO(stdin)) if stdin is not None else mock.patch.object(sys, "stdin", sys.stdin)
+        if stdin is not None:
+            raw = stdin if isinstance(stdin, bytes) else stdin.encode("utf-8")
+            stdin_patch = mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8"))
+        else:
+            stdin_patch = mock.patch.object(sys, "stdin", sys.stdin)
         with redirect_stdout(out), redirect_stderr(err), stdin_patch:
             try:
                 main(list(argv))
             except SystemExit as exc:
                 code = int(exc.code or 0)
         logger.set_backend("silent")
-        return code, out.getvalue(), err.getvalue()
+        out.flush()
+        return code, out.buffer.getvalue().decode("utf-8"), err.getvalue()
 
     def tools(self) -> dict:
         server = FakeServer()
@@ -93,6 +100,27 @@ class CliTest(InterfaceTestCase):
         data = json.loads(structured.read_text(encoding="utf-8"))
         self.assertEqual(data["text"], output.read_text(encoding="utf-8"))
 
+    def test_text_keeps_its_line_endings_and_characters(self) -> None:
+        crlf = self.dir / "crlf.md"
+        raw = DOC.replace("\n", "\r\n").replace("Overview", "Panoramica: perch\u00e9 \u00e8 cos\u00ec")
+        crlf.write_bytes(raw.encode("utf-8"))
+        output = self.dir / "out.md"
+        code, _out, _err = self.cli("condense", str(crlf), "--config", str(self.config), "--ratio", "0.5",
+                                    "--output", str(output))
+        self.assertEqual(code, 0)
+        written = output.read_bytes().decode("utf-8")
+        self.assertNotIn("\r\r", written)
+        self.assertEqual(written.count("\n"), written.count("\r\n"))
+        self.assertIn("perch\u00e9 \u00e8 cos\u00ec", written)
+        code, out, _err = self.cli("condense", str(crlf), "--config", str(self.config), "--ratio", "0.5")
+        self.assertEqual(out, written)
+        code, out, _err = self.cli("condense", "-", "--config", str(self.config), "--json", "--ratio", "0.5",
+                                    stdin=raw.encode("utf-8"))
+        data = json.loads(out)
+        self.assertEqual(data["text"], written)
+        unit = data["units"][0]
+        self.assertEqual(raw[unit["start"]:unit["end"]].strip(), raw[unit["start"]:unit["end"]])
+
     def test_stdin_input_and_flags(self) -> None:
         code, out, _err = self.cli(
             "condense", "-", "--config", str(self.config), "--json", "--query", "vectors",
@@ -108,7 +136,7 @@ class CliTest(InterfaceTestCase):
         self.assertEqual(params["lexical_weight"], 0.3)
         self.assertEqual(set(params), {"budget", "lexical_weight", "atomic_policies"})
         self.assertEqual(params["budget"], {"length": None, "ratio": None, "max_tokens": None, "min_coverage": 0.7})
-        self.assertEqual((data["report"]["query"], data["report"]["theme_mode"]), ("vectors", "query"))
+        self.assertEqual((data["report"]["query"], data["report"]["focus"]), ("vectors", "query"))
 
     def test_plain_markers(self) -> None:
         _code, marked, _err = self.cli("condense", str(self.doc), "--config", str(self.config), "--ratio", "0.5")
@@ -118,9 +146,10 @@ class CliTest(InterfaceTestCase):
         self.assertNotIn("[…#", plain)
         self.assertEqual(plain.count("[...]"), marked.count("[…#"))
         self.assertIn("# Overview", plain)
-        _code, out, _err = self.cli("condense", str(self.doc), "--config", str(self.config), "--ratio", "0.5",
-                                    "--plain-markers", "--json")
-        self.assertIn("[…#", json.loads(out)["text"])
+        code, _out, err = self.cli("condense", str(self.doc), "--config", str(self.config), "--ratio", "0.5",
+                                   "--plain-markers", "--json")
+        self.assertEqual(code, 2)  # one output shape: the JSON always keeps the numbered markers
+        self.assertIn("not allowed with", err)
 
     def test_focus_flags_are_not_offered(self) -> None:
         for flag in ("--tau", "--theme-mode", "--relevance-normalization"):
@@ -139,12 +168,12 @@ class CliTest(InterfaceTestCase):
     def test_errors_exit_with_message(self) -> None:
         code, out, err = self.cli("condense", str(self.dir / "missing.md"), "--config", str(self.config))
         self.assertEqual(code, 1)
-        self.assertIn("FileNotFoundError", err)
+        self.assertIn("ParameterError: Input file not found", err)
         code, _out, err = self.cli("condense", str(self.doc), "--config", str(self.config), "--max-tokens", "2")
         self.assertEqual(code, 1)
         self.assertIn("BudgetTooSmallError", err)
         code, _out, err = self.cli("condense", str(self.doc), "--config", str(self.config), "--policy", "code")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 2)  # a usage error, reported by argparse
         self.assertIn("KEY=VALUE", err)
         code, _out, err = self.cli("condense", str(self.doc), "--config", str(self.config), "--set", "embedding.device=tpu")
         self.assertEqual(code, 1)
@@ -169,7 +198,7 @@ class CliTest(InterfaceTestCase):
             "condense", "x", "--config", str(self.config), "--model", "embeddinggemma", "--device", "gpu",
             "--implementation", "python", "--set", "segmentation.max_section_tokens=99", "--set", "new.key=1",
         ])
-        with mock.patch("skim.settings.log_warning"):
+        with mock.patch("skim.serialization.log_warning"):
             settings = load_settings(args)
         self.assertEqual(settings.embedding.model, "embeddinggemma")
         self.assertEqual(settings.embedding.device, "gpu")
@@ -185,6 +214,7 @@ class CliTest(InterfaceTestCase):
 
     def test_gui_subcommand(self) -> None:
         with mock.patch("skim.__main__.subprocess.run") as run:
+            run.return_value.returncode = 0
             code, _out, _err = self.cli("gui", str(self.doc), "--config", str(self.config))
         self.assertEqual(code, 0)
         command = run.call_args.args[0]
@@ -192,8 +222,10 @@ class CliTest(InterfaceTestCase):
         self.assertTrue(command[4].endswith("app.py"))
         self.assertEqual(command[5:], ["--", "--input", str(self.doc.resolve()), "--config", str(self.config.resolve())])
         with mock.patch("skim.__main__.subprocess.run") as run:
-            self.cli("gui")
+            run.return_value.returncode = 3
+            code, _out, _err = self.cli("gui")
         self.assertEqual(len(run.call_args.args[0]), 5)
+        self.assertEqual(code, 3)  # Streamlit's own exit code
         with mock.patch.dict(sys.modules, {"streamlit": None}):
             with self.assertRaises(SystemExit) as caught:
                 main(["gui"])
@@ -259,6 +291,21 @@ class McpTest(InterfaceTestCase):
 
 
 class DocstringTest(unittest.TestCase):
+    def test_preset_shares_match_the_constants(self) -> None:
+        # the tool description is static text: it must say what the constants say
+        from skim.settings import QUERY_LENGTH_RATIOS, TYPICAL_LENGTH_SHARES
+
+        server = FakeServer()
+        register_tools(server, SkimSettings())
+        doc = " ".join(server.tools["skim_condense_text"].__doc__.split())
+
+        def spoken(values: dict) -> str:
+            numbers = [str(round(values[name] * 100)) for name in ("short", "medium", "long")]
+            return f"{numbers[0]}, {numbers[1]} and {numbers[2]}%"
+
+        self.assertIn(f"about {spoken(TYPICAL_LENGTH_SHARES)} of the text without a query", doc)
+        self.assertIn(f"{spoken(QUERY_LENGTH_RATIOS)} with one", doc)
+
     def test_no_em_dashes_in_tool_descriptions(self) -> None:
         server = FakeServer()
         register_tools(server, SkimSettings())
