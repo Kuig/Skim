@@ -54,11 +54,13 @@ TOKENS_STEP = 100
 # Lexical weight slider (min, max, step): the range the calibration explored.
 LEXICAL_RANGE = (0.0, 1.0, 0.05)
 VIEW_KEY = "document_view"
-# Denser layout than Streamlit's defaults: less padding around the page and the sidebar,
-# tighter sidebar widgets, smaller report metrics.
+# Denser layout than Streamlit's defaults: a lower top bar (the page content must start below it,
+# or the bar covers it), less padding around the page and the sidebar, tighter sidebar widgets,
+# smaller report metrics.
 _COMPACT_CSS = """
 <style>
-[data-testid="stMainBlockContainer"] { padding-top: 1.5rem; padding-bottom: 1.5rem; }
+[data-testid="stHeader"] { height: 2.5rem; min-height: 2.5rem; }
+[data-testid="stMainBlockContainer"] { padding-top: 3rem; padding-bottom: 1.5rem; }
 [data-testid="stSidebarHeader"] { padding-top: 0.5rem; padding-bottom: 0; height: auto; min-height: 2rem; }
 [data-testid="stSidebarUserContent"] { padding-top: 0; padding-bottom: 1rem; }
 [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] { gap: 0.5rem; }
@@ -200,6 +202,12 @@ def _save_settings(settings: SkimSettings, params: SelectionParams, target: Path
     _load_settings.clear()
 
 
+def _request_analysis() -> None:
+    # The analysis runs in the script body, not in this callback: Streamlit shows what a callback
+    # writes at the top of the page, and the analysis log belongs below the result.
+    st.session_state["analyse_requested"] = True
+
+
 def _analyse(settings: SkimSettings) -> None:
     settings = _analysis_settings(settings)
     try:
@@ -250,6 +258,7 @@ def _on_marker_click() -> None:
 
 def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
     with st.sidebar:
+        st.header("Skim", anchor=False)
         st.subheader("Document")
         row = st.columns([4, 1], vertical_alignment="bottom")
         row[0].text_input("Path", key="source_path", help=HELP["source_path"])
@@ -260,7 +269,7 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
         device = st.segmented_control("Device", DEVICES, default=settings.embedding.device, key="device",
                                       help=HELP["device"]) or settings.embedding.device
         st.caption(_profile_caption(settings, model, device, reported))
-        st.button("Analyse", type="primary", key="analyse", on_click=_analyse, args=(settings,), width="stretch",
+        st.button("Analyse", type="primary", key="analyse", on_click=_request_analysis, width="stretch",
                   help=HELP["analyse"])
 
         st.subheader("Selection")
@@ -362,26 +371,21 @@ def _result(analysis: AnalysisData, params: SelectionParams, settings: SkimSetti
     st.session_state.update(result_key=key, expanded=[])
 
 
+_BUDGET_LABELS = {"min_coverage": "Min coverage", "ratio": "Max ratio", "max_tokens": "Max tokens"}
+
+
 def _report(result: SkimResult) -> None:
     report = result.report
-    with st.container():
-        cols = st.columns(5)
-        cols[0].metric("Original", f"~{report.original_tokens} tok")
-        cols[1].metric("Result", f"~{report.result_tokens} tok")
-        cols[2].metric("Ratio", f"{report.ratio:.2f}")
-        cols[3].metric("Coverage", f"{report.coverage:.2f}")
-        cols[4].metric("Cut groups", len(result.groups))
-        budget = f"{report.budget_mode} = {report.budget_value:g}"
-        if report.budget_tokens is not None:
-            budget += f" (ceiling {report.budget_tokens} tok)"
-        if report.budget_length:
-            budget = f"{report.budget_length} ({budget})"
-        st.caption(
-            f"Budget {budget} · topic {report.theme_mode} · {report.model} on {report.device} · "
-            f"{report.implementation} · language {report.language} · tokens {report.token_estimate}"
-        )
-        for warning in report.warnings:
-            st.warning(warning, icon=":material/info:")
+    cols = st.columns(7)
+    cols[0].metric("Original", f"~{report.original_tokens} tok")
+    cols[1].metric("Result", f"~{report.result_tokens} tok")
+    cols[2].metric("Ratio", f"{report.ratio:.2f}")
+    cols[3].metric("Coverage", f"{report.coverage:.2f}")
+    cols[4].metric(_BUDGET_LABELS[report.budget_mode], f"{report.budget_value:g}")
+    cols[5].metric("Cut groups", len(result.groups))
+    cols[6].metric("Language", report.language)
+    for warning in report.warnings:
+        st.warning(warning, icon=":material/info:")
 
 
 def _save_output(analysis: AnalysisData, result: SkimResult) -> None:
@@ -421,58 +425,69 @@ def _selection_panel(analysis: AnalysisData, result: SkimResult) -> None:
     st.button("Clear selection", key="clear_selection", on_click=lambda: st.session_state.update(selected=[]))
 
 
+def _heatmap_caption(mode: str) -> str:
+    return {
+        "coverage": "Darker: larger contribution to the weighted coverage when picked.",
+        "relevance": "Darker: closer to the topic (the unit's section, or the query).",
+        "combined": "Darker: picked earlier by the selection.",
+        "residual": "Darker: cut text that the kept text represents poorly. Kept text is neutral.",
+    }[mode]
+
+
+def _main_area(params: SelectionParams, settings: SkimSettings) -> None:
+    """Report, view controls, document pane and the side panel of the current analysis."""
+    analysis = st.session_state["analysis"]
+    if st.session_state["analysis_error"]:
+        st.error(st.session_state["analysis_error"])
+    if analysis is None:
+        st.info("Choose a document in the sidebar and press Analyse.")
+        return
+    _result(analysis, params, settings)
+    result = st.session_state["result"]
+    if result is None:
+        st.error(st.session_state["result_error"] or "No result.")
+        return
+    _report(result)
+
+    controls = st.columns([1.1, 1, 3, 1.4, 1.3, 1], vertical_alignment="center")
+    heatmap_on = controls[0].toggle("Heatmap", value=True, key="heatmap_on", help=HELP["heatmap_on"])
+    controls[1].markdown("Heatmap mode", help=HELP["heatmap_mode"])
+    mode = controls[2].segmented_control("Heatmap mode", HEATMAP_MODES, default="coverage", key="heatmap_mode",
+                                         help=HELP["heatmap_mode"], label_visibility="collapsed") or "coverage"
+    weighted = controls[3].toggle("Weighted residual", key="weighted_residual", disabled=mode != "residual",
+                                  help=HELP["weighted_residual"])
+    condensed = controls[4].toggle("Condensed view", value=False, key="condensed", help=HELP["condensed"])
+    controls[5].button("Collapse all", key="collapse_all", disabled=not st.session_state["expanded"],
+                       help=HELP["collapse_all"], on_click=lambda: st.session_state.update(expanded=[]))
+
+    left, right = st.columns([3, 1])
+    with left:
+        segments = build_segments(
+            analysis.document.text, analysis.document.spans, result,
+            heatmap=mode if heatmap_on else None, condensed=condensed,
+            expanded=st.session_state["expanded"], selected=st.session_state["selected"],
+            weighted_residual=weighted,
+        )
+        document_view(segments, HEAT_COLORS[mode], key=VIEW_KEY,
+                      on_unit_click=_on_unit_click, on_marker_click=_on_marker_click)
+        if heatmap_on:
+            st.caption(_heatmap_caption(mode))
+    with right:
+        _selection_panel(analysis, result)
+        _save_output(analysis, result)
+
+
 st.set_page_config(page_title="Skim", layout="wide")
 st.html(_COMPACT_CSS)
 arguments = _cli_arguments()
 _init_state(arguments)
 settings = _load_settings(arguments.config)
 
-st.title("Skim")
 params = _sidebar(settings, _config_target(arguments.config))
-
-analysis = st.session_state["analysis"]
-if st.session_state["analysis_error"]:
-    st.error(st.session_state["analysis_error"])
-if analysis is None:
-    st.info("Choose a document in the sidebar and press Analyse.")
-    st.stop()
-
-_result(analysis, params, settings)
-result = st.session_state["result"]
-if result is None:
-    st.error(st.session_state["result_error"] or "No result.")
-    st.stop()
-
-_report(result)
-
-controls = st.columns([1, 2, 1, 1, 1], vertical_alignment="bottom")
-heatmap_on = controls[0].toggle("Heatmap", value=True, key="heatmap_on", help=HELP["heatmap_on"])
-mode = controls[1].segmented_control("Heatmap mode", HEATMAP_MODES, default="coverage", key="heatmap_mode",
-                                    help=HELP["heatmap_mode"]) or "coverage"
-weighted = controls[2].toggle("Weighted residual", key="weighted_residual", disabled=mode != "residual",
-                              help=HELP["weighted_residual"])
-condensed = controls[3].toggle("Condensed view", value=False, key="condensed", help=HELP["condensed"])
-controls[4].button("Collapse all", key="collapse_all", disabled=not st.session_state["expanded"],
-                   help=HELP["collapse_all"],
-                   on_click=lambda: st.session_state.update(expanded=[]))
-
-left, right = st.columns([3, 1])
-with left:
-    segments = build_segments(
-        analysis.document.text, analysis.document.spans, result,
-        heatmap=mode if heatmap_on else None, condensed=condensed,
-        expanded=st.session_state["expanded"], selected=st.session_state["selected"],
-        weighted_residual=weighted,
-    )
-    document_view(segments, HEAT_COLORS[mode], key=VIEW_KEY,
-                  on_unit_click=_on_unit_click, on_marker_click=_on_marker_click)
-    if heatmap_on:
-        st.caption({
-            "coverage": "Darker: larger contribution to the weighted coverage when picked.",
-            "relevance": "Darker: closer to the topic (the unit's section, or the query).",
-            "combined": "Darker: picked earlier by the selection.",
-            "residual": "Darker: cut text that the kept text represents poorly. Kept text is neutral.",
-        }[mode])
-with right:
-    _selection_panel(analysis, result)
-    _save_output(analysis, result)
+body = st.container()
+log_area = st.container()
+if st.session_state.pop("analyse_requested", False):
+    with log_area:
+        _analyse(settings)
+with body:
+    _main_area(params, settings)

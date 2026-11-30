@@ -218,6 +218,13 @@ class AppTest(unittest.TestCase):
         self.assertFalse(at.exception)
         analysis = at.session_state["analysis"]
         self.assertIsNotNone(analysis._text_themes)  # embedded during the analysis, not by the selection
+        # the report comes first; the analysis box, with its log, sits below everything else
+        body, log_area = list(at.main.children.values())
+        self.assertEqual(len(body.metric), 7)
+        self.assertEqual([type(c).__name__ for c in log_area.children.values()], ["Status"])
+        self.assertTrue(next(iter(log_area.children.values())).proto.label.startswith("Analysed: "))
+        at.toggle(key="condensed").set_value(True).run()  # the next run does not analyse again
+        self.assertIs(at.session_state["analysis"], analysis)
         self.assertEqual(at.sidebar.subheader[0].value, "Document")
         self.assertEqual([m.value for m in at.markdown if "slider" in m.value], [])
 
@@ -233,7 +240,12 @@ class AppTest(unittest.TestCase):
         self.assertFalse(at.exception)
         self.assertIsNotNone(at.session_state["analysis"])
         labels = [m.label for m in at.metric]
-        self.assertIn("Coverage", labels)
+        self.assertEqual(labels, ["Original", "Result", "Ratio", "Coverage", "Min coverage", "Cut groups", "Language"])
+        values = {m.label: m.value for m in at.metric}
+        self.assertEqual((values["Min coverage"], values["Language"]), ("0.87", "en"))
+        self.assertFalse(any("topic" in c.value for c in at.caption))
+        self.assertEqual([h.value for h in at.sidebar.header], ["Skim"])
+        self.assertEqual(len(at.title), 0)
         first = at.session_state["result"]
         self.assertEqual((first.report.budget_length, first.report.theme_mode), ("medium", "section"))
         at.segmented_control(key="length").set_value("short").run()
@@ -243,6 +255,7 @@ class AppTest(unittest.TestCase):
         at.segmented_control(key="budget_mode").set_value("ratio").run()
         self.assertFalse(at.exception)
         self.assertEqual(at.session_state["result"].report.budget_mode, "ratio")
+        self.assertIn("Max ratio", [m.label for m in at.metric])
         self._apply_query(at, "cosine similarity")
         self.assertFalse(at.exception)
         report = at.session_state["result"].report
