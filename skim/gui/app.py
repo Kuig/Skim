@@ -42,16 +42,30 @@ try:
 except ImportError:
     pass
 
+# This file is a Streamlit script: a bare string at module level is shown on the page,
+# so constants are documented with comments.
 CUSTOM = "custom"
+# Coverage target slider (min, max, step). The calibrated targets lie in 0.775-0.955 and use
+# half hundredths; on the most compressed model a hundredth moves the length by 4-6 points.
 COVERAGE_RANGE = (0.65, 0.99, 0.005)
-"""Coverage target slider (min, max, step). The calibrated targets lie in 0.775-0.955 and use half
-hundredths; on the most compressed model a hundredth moves the length by 4-6 points."""
+# Ratio slider (min, max, step); the length presets with a query are 0.2, 0.3 and 0.4.
 RATIO_RANGE = (0.05, 1.0, 0.05)
-"""Ratio slider (min, max, step); the length presets with a query are 0.2, 0.3 and 0.4."""
 TOKENS_STEP = 100
+# Lexical weight slider (min, max, step): the range the calibration explored.
 LEXICAL_RANGE = (0.0, 1.0, 0.05)
-"""Lexical weight slider (min, max, step): the range the calibration explored."""
 VIEW_KEY = "document_view"
+# Denser layout than Streamlit's defaults: less padding around the page and the sidebar,
+# tighter sidebar widgets, smaller report metrics.
+_COMPACT_CSS = """
+<style>
+[data-testid="stMainBlockContainer"] { padding-top: 1.5rem; padding-bottom: 1.5rem; }
+[data-testid="stSidebarHeader"] { padding-top: 0.5rem; padding-bottom: 0; height: auto; min-height: 2rem; }
+[data-testid="stSidebarUserContent"] { padding-top: 0; padding-bottom: 1rem; }
+[data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] { gap: 0.5rem; }
+[data-testid="stMetricValue"] { font-size: 1.3rem; }
+[data-testid="stMetricLabel"] p { font-size: 0.8rem; }
+</style>
+"""
 
 
 def _cli_arguments() -> argparse.Namespace:
@@ -91,7 +105,7 @@ def _config_target(config: str | None) -> Path:
     return resolve_config_path(config) or Path.cwd() / CONFIG_FILENAME
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner="Listing the embedding models...")
 def _available_models(provider: str) -> tuple[dict[str, int | None], str]:
     """Models of a provider that may embed, and the error if they could not be listed.
 
@@ -190,11 +204,22 @@ def _analyse(settings: SkimSettings) -> None:
     settings = _analysis_settings(settings)
     try:
         text, path = load_source(path=st.session_state["source_path"].strip())
-        with st.spinner("Computing embeddings..."):
-            analysis = prepare_analysis(text, settings, source_path=path)
-    except (SkimError, OSError, UnicodeDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, SkimError) as exc:
         st.session_state["analysis_error"] = f"{type(exc).__name__}: {exc}"
         return
+    # The embedding logs its steps into the box; the section topics, needed by any selection
+    # without a query, are embedded here too rather than on the first selection.
+    with st.status("Analysing the document...", expanded=True) as status:
+        try:
+            analysis = prepare_analysis(text, settings, source_path=path)
+            analysis.text_themes()
+        except SkimError as exc:
+            status.update(label="Analysis failed", state="error")
+            st.session_state["analysis_error"] = f"{type(exc).__name__}: {exc}"
+            return
+        doc = analysis.document
+        status.update(label=f"Analysed: {len(doc.units)} units, {len(doc.sections)} sections", state="complete",
+                      expanded=False)
     st.session_state.update(analysis=analysis, analysis_error=None, expanded=[], selected=[],
                             result_key=None, result=None, result_error=None)
 
@@ -225,7 +250,7 @@ def _on_marker_click() -> None:
 
 def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
     with st.sidebar:
-        st.header("Document")
+        st.subheader("Document")
         row = st.columns([4, 1], vertical_alignment="bottom")
         row[0].text_input("Path", key="source_path", help=HELP["source_path"])
         row[1].button("Browse", icon=":material/folder_open:", key="browse", help="Choose a file", on_click=_browse)
@@ -238,7 +263,7 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
         st.button("Analyse", type="primary", key="analyse", on_click=_analyse, args=(settings,), width="stretch",
                   help=HELP["analyse"])
 
-        st.header("Selection")
+        st.subheader("Selection")
         defaults = settings.selection_defaults()
         with st.form("query_form", border=False):
             st.text_input("Query", key="query_input", help=HELP["query_input"])
@@ -324,8 +349,9 @@ def _result(analysis: AnalysisData, params: SelectionParams, settings: SkimSetti
         return
     logger.set_backend("silent")
     try:
-        result = condense(params=params, query=query, settings=settings, analysis=analysis,
-                          store=st.session_state["store"])
+        with st.spinner("Selecting...", show_time=True):
+            result = condense(params=params, query=query, settings=settings, analysis=analysis,
+                              store=st.session_state["store"])
         st.session_state.update(result=result, result_error=None)
     except BudgetTooSmallError as exc:
         st.session_state.update(result=None, result_error=f"{exc}")
@@ -338,7 +364,7 @@ def _result(analysis: AnalysisData, params: SelectionParams, settings: SkimSetti
 
 def _report(result: SkimResult) -> None:
     report = result.report
-    with st.container(border=True):
+    with st.container():
         cols = st.columns(5)
         cols[0].metric("Original", f"~{report.original_tokens} tok")
         cols[1].metric("Result", f"~{report.result_tokens} tok")
@@ -396,6 +422,7 @@ def _selection_panel(analysis: AnalysisData, result: SkimResult) -> None:
 
 
 st.set_page_config(page_title="Skim", layout="wide")
+st.html(_COMPACT_CSS)
 arguments = _cli_arguments()
 _init_state(arguments)
 settings = _load_settings(arguments.config)

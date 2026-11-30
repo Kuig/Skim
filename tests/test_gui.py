@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import re
@@ -123,6 +124,16 @@ class ViewModelTest(unittest.TestCase):
         self.assertIsNone(unit_details(DOC, result, kept.id).covered_by)
 
 
+class ScriptTest(unittest.TestCase):
+    def test_no_bare_strings_at_module_level(self) -> None:
+        # Streamlit shows every bare string of the script on the page; only the module docstring is exempt
+        body = ast.parse(APP.read_text(encoding="utf-8")).body
+        strings = [node.lineno for node in body[1:]
+                   if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                   and isinstance(node.value.value, str)]
+        self.assertEqual(strings, [])
+
+
 class ParameterHelpTest(unittest.TestCase):
     def test_every_key_used_by_the_app_exists(self) -> None:
         source = APP.read_text(encoding="utf-8")
@@ -198,6 +209,17 @@ class AppTest(unittest.TestCase):
         at = self._app()
         self.assertFalse(at.exception)
         self.assertIn("Analyse", at.info[0].value)
+        self.assertEqual([m.value for m in at.markdown if "slider" in m.value], [])
+
+    def test_analyse_embeds_the_section_topics(self) -> None:
+        at = self._app()
+        at.text_input(key="source_path").set_value(str(self.doc))
+        at.button(key="analyse").click().run()
+        self.assertFalse(at.exception)
+        analysis = at.session_state["analysis"]
+        self.assertIsNotNone(analysis._text_themes)  # embedded during the analysis, not by the selection
+        self.assertEqual(at.sidebar.subheader[0].value, "Document")
+        self.assertEqual([m.value for m in at.markdown if "slider" in m.value], [])
 
     def _apply_query(self, at, query: str):
         at.text_input(key="query_input").set_value(query)
