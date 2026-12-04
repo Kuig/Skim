@@ -163,9 +163,9 @@ class AnalysisData:
         return self.embedder.settings.model
 
     @property
-    def device(self) -> str:
-        """Embedding device, ``"n/a"`` for providers other than Ollama."""
-        return self.embedder.device
+    def spare_gpu(self) -> bool | None:
+        """Whether embedding requests spare the GPU, ``None`` for providers other than Ollama."""
+        return self.embedder.spare_gpu if self.provider == "ollama" else None
 
     def memo(self, key: Hashable, compute: Callable[[], _T]) -> _T:
         """A value derived from this analysis, computed by ``compute`` on first use and kept.

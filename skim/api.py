@@ -522,7 +522,7 @@ def _report(run: _Run, outcome: SelectionOutcome, rendered_length: int, has_sele
         params=run.params,
         provider=analysis.provider,
         model=analysis.model,
-        device=analysis.device,
+        spare_gpu=analysis.spare_gpu,
         implementation=analysis.backend.name,
         language=analysis.document.language,
         input_format=analysis.document.input_format,

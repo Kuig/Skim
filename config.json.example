@@ -4,7 +4,7 @@
         "model": "bge-m3",
         "url": null,
         "timeout": null,
-        "device": "cpu",
+        "spare_gpu": true,
         "keep_alive": "1m",
         "num_thread": null,
         "batch_size": 32,

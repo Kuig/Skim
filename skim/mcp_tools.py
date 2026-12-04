@@ -1,6 +1,6 @@
 """MCP tools: condense, analyze and expand over stdio.
 
-Only selection parameters are exposed to the client; provider, model, device,
+Only selection parameters are exposed to the client; provider, model, GPU sparing,
 implementation and file locations stay in the settings the server was started
 with. The server keeps the analyses of recent documents (so a second call with
 other parameters costs no embedding) and the results (so their cut groups can

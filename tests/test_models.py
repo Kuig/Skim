@@ -106,7 +106,7 @@ class SerialisationTest(unittest.TestCase):
             original_tokens=10, result_tokens=5, ratio=0.5, coverage=0.9, budget_mode="min_coverage",
             budget_value=0.9, budget_tokens=None, budget_length=None, unchanged=False, query=None,
             focus="section",
-            params=SelectionParams(budget=BudgetSpec(min_coverage=0.9)), provider="ollama", model="bge-m3", device="cpu",
+            params=SelectionParams(budget=BudgetSpec(min_coverage=0.9)), provider="ollama", model="bge-m3", spare_gpu=True,
             implementation="python", language="it", input_format="markdown", marker_style="square",
             token_estimate="chars/3.6", warnings=["w"],
         )

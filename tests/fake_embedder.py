@@ -57,6 +57,7 @@ class FakeEmbeddingClient:
         self.dims = len(next(iter(self.explicit.values()))) if self.explicit and dims == DIMENSIONS else dims
         self.context = context
         self.calls: list[tuple[str, list[str], dict[str, Any]]] = []
+        self.spare_gpu_flags: list[bool] = []  # the spare_gpu argument of each call, in order
 
     def context_length(self) -> tuple[int | None, str]:
         """The configured context, or unknown."""
@@ -90,9 +91,12 @@ class FakeEmbeddingClient:
     def _overflow(self, texts: list[str]) -> bool:
         return self.max_chars is not None and any(len(t) > self.max_chars for t in texts)
 
-    def embed_batch(self, texts: list[str], extra_options: dict[str, Any]) -> list[list[float]]:
+    def embed_batch(
+        self, texts: list[str], extra_options: dict[str, Any], *, spare_gpu: bool = False,
+    ) -> list[list[float]]:
         """Embed several texts, failing like Ollama when one is too long."""
         self.calls.append(("batch", list(texts), dict(extra_options)))
+        self.spare_gpu_flags.append(spare_gpu)
         if self._overflow(texts):
             raise ContextLengthError(
                 "http://fake/api/embed", 400, "the input length exceeds the context length",
@@ -100,9 +104,10 @@ class FakeEmbeddingClient:
             )
         return [self.vector(t) for t in texts]
 
-    def embed_one(self, text: str, extra_options: dict[str, Any]) -> list[float]:
+    def embed_one(self, text: str, extra_options: dict[str, Any], *, spare_gpu: bool = False) -> list[float]:
         """Embed one text."""
         self.calls.append(("one", [text], dict(extra_options)))
+        self.spare_gpu_flags.append(spare_gpu)
         if self._overflow([text]):
             raise ContextLengthError(
                 "http://fake/api/embed", 400, "the input length exceeds the context length", indices=(0,)

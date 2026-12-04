@@ -54,7 +54,7 @@ def load_settings(args: argparse.Namespace) -> Any:
     settings = SkimSettings.load(args.config)
     data = settings.to_dict()
     overrides = list(getattr(args, "set", None) or [])
-    for flag, key in (("model", "embedding.model"), ("device", "embedding.device"),
+    for flag, key in (("model", "embedding.model"), ("spare_gpu", "embedding.spare_gpu"),
                       ("implementation", "implementation")):
         value = getattr(args, flag, None)
         if value is not None:
@@ -212,7 +212,9 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
 def _add_settings(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", help="Settings file (default: config.json in the current directory).")
     parser.add_argument("--model", help="Embedding model (shortcut for --set embedding.model=...).")
-    parser.add_argument("--device", choices=("cpu", "gpu"), help="Embedding device.")
+    parser.add_argument("--spare-gpu", action=argparse.BooleanOptionalAction, default=None,
+                        help="Leave the GPU to the models already on it (Ollama): reuse the embedding model if it "
+                             "is loaded, else load it on the CPU while another model is on the GPU.")
     parser.add_argument("--implementation", choices=("auto", "python", "numpy"), help="Vector implementation.")
     parser.add_argument("--set", action="append", metavar="KEY=VALUE",
                         help="Override any setting, e.g. embedding.batch_size=16 (value parsed as JSON when possible).")

@@ -43,7 +43,7 @@ class SettingsLoadTest(unittest.TestCase):
         settings = SkimSettings()
         settings.validate()
         self.assertEqual(settings.embedding.model, "bge-m3")
-        self.assertEqual(settings.embedding.device, "cpu")
+        self.assertIs(settings.embedding.spare_gpu, True)
         self.assertEqual(settings.selection.budget, BudgetSpec(length="medium"))
         self.assertEqual(set(settings.embedding.models), {"bge-m3", "embeddinggemma", "embeddinggemma-2"})
 
@@ -86,7 +86,7 @@ class SettingsLoadTest(unittest.TestCase):
     def test_save_refuses_invalid_settings(self) -> None:
         path = _write(self.dir, {"implementation": "python"})
         settings = SkimSettings.load(path)
-        settings.embedding.device = "tpu"
+        settings.embedding.spare_gpu = "yes"  # type: ignore[assignment]
         with self.assertRaises(ConfigurationError):
             settings.save(path)
         self.assertEqual(json.loads(path.read_text("utf-8")), {"implementation": "python"})
@@ -99,13 +99,13 @@ class SettingsLoadTest(unittest.TestCase):
         self.assertIn("bge-m3", settings.embedding.models)
 
     def test_unknown_keys_are_dropped_with_warning(self) -> None:
-        path = _write(self.dir, {"bogus": 1, "embedding": {"nonsense": True}})
+        path = _write(self.dir, {"bogus": 1, "embedding": {"nonsense": True, "device": "gpu"}})
         with mock.patch.object(serialization_module, "log_warning") as warn:
             settings = SkimSettings.load(path)
         self.assertEqual(settings, SkimSettings())
         messages = " ".join(call.args[0] for call in warn.call_args_list)
-        self.assertIn("bogus", messages)
-        self.assertIn("nonsense", messages)
+        for key in ("bogus", "nonsense", "device"):
+            self.assertIn(key, messages)
 
     def test_unsupported_selection_keys_are_dropped_with_warning(self) -> None:
         path = _write(self.dir, {"selection": {"tau": 0.3, "theme_mode": "section", "relevance_normalization": "rank",
@@ -152,7 +152,8 @@ class SettingsLoadTest(unittest.TestCase):
 
     def test_invalid_values_raise(self) -> None:
         cases = [
-            {"embedding": {"device": "tpu"}},
+            {"embedding": {"spare_gpu": "yes"}},
+            {"embedding": {"spare_gpu": 1}},
             {"embedding": {"oversize_policy": "truncate"}},
             {"embedding": {"batch_size": 0}},
             {"embedding": {"max_reported_context": 0}},

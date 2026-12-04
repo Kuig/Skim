@@ -36,27 +36,39 @@ class OptionsTest(unittest.TestCase):
     def tearDown(self) -> None:
         logger.set_backend("console")
 
-    def test_cpu_options_on_every_call(self) -> None:
+    def test_options_and_spare_gpu_on_every_call(self) -> None:
         embedder, client = make(keep_alive="30s", batch_size=2)
         embedder.embed_units(["a b", "c d", "e f"], EST)
         embedder.embed_query("q", EST)
         self.assertEqual(client.call_count, 3)
         for _kind, _texts, options in client.calls:
             self.assertEqual(options, {"truncate": False, "keep_alive": "30s", "context_size": 8192,
-                                       "num_batch": 8192, "num_gpu": 0})
+                                       "num_batch": 8192})
+        self.assertEqual(client.spare_gpu_flags, [True, True, True])
+        self.assertTrue(embedder.spare_gpu)
 
-    def test_gpu_and_threads(self) -> None:
-        embedder, _client = make(device="gpu", num_thread=4)
+    def test_spare_gpu_reaches_retries_and_splits(self) -> None:
+        client = FakeEmbeddingClient(max_chars=40)
+        embedder, _ = make(client, model="bge-m3", batch_size=4)
+        embedder.embed_units(["short", "x " * 40], EST)
+        self.assertGreater(client.call_count, 2)
+        self.assertTrue(all(client.spare_gpu_flags))
+
+    def test_without_spare_gpu_and_threads(self) -> None:
+        embedder, client = make(spare_gpu=False, num_thread=4)
         options = embedder.request_options()
         self.assertNotIn("num_gpu", options)
         self.assertEqual(options["num_thread"], 4)
-        self.assertEqual(embedder.device, "gpu")
+        self.assertFalse(embedder.spare_gpu)
+        embedder.embed_query("q", EST)
+        self.assertEqual(client.spare_gpu_flags, [False])
 
     def test_other_provider_gets_no_model_options(self) -> None:
         embedder, client = make(provider="openai", model="text-embedding-3-small")
         embedder.embed_units(["x"], EST)
         self.assertEqual(client.calls[0][2], {})
-        self.assertEqual(embedder.device, "n/a")
+        self.assertEqual(client.spare_gpu_flags, [False])
+        self.assertFalse(embedder.spare_gpu)
         self.assertFalse(embedder.profile_found)
 
 
@@ -270,10 +282,10 @@ class UacClientTest(unittest.TestCase):
         client = UacEmbeddingClient("ollama", "bge-m3")
         with mock.patch("unified_ai_client.get_embeddings", return_value=[[1.0]]) as batch, \
                 mock.patch("unified_ai_client.get_embedding", return_value=[2.0]) as one:
-            self.assertEqual(client.embed_batch(["a"], {"truncate": False}), [[1.0]])
+            self.assertEqual(client.embed_batch(["a"], {"truncate": False}, spare_gpu=True), [[1.0]])
             self.assertEqual(client.embed_one("q", {}), [2.0])
-        batch.assert_called_once_with("ollama", "bge-m3", ["a"], extra_options={"truncate": False})
-        one.assert_called_once_with("ollama", "bge-m3", "q", extra_options=None)
+        batch.assert_called_once_with("ollama", "bge-m3", ["a"], extra_options={"truncate": False}, spare_gpu=True)
+        one.assert_called_once_with("ollama", "bge-m3", "q", extra_options=None, spare_gpu=False)
 
     def test_context_length_lookup(self) -> None:
         listed = [ModelInfo(id="mystery:latest", provider="ollama", context_length=4096),

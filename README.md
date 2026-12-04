@@ -58,7 +58,7 @@ Settings live in `config.json` (current directory first, then the project root).
 {
     "embedding": {
         "model": "embeddinggemma",
-        "device": "cpu",
+        "spare_gpu": true,
         "keep_alive": "1m"
     },
     "selection": {
@@ -67,7 +67,7 @@ Settings live in `config.json` (current directory first, then the project root).
 }
 ```
 
-By default embeddings run **on CPU** (`num_gpu: 0`), so a chat model already loaded in VRAM is not evicted; set `"device": "gpu"` to let Ollama decide. Model prefixes (EmbeddingGemma's task prompts, for instance) are applied automatically for known models, and so are the calibrated coverage targets behind the length presets of bge-m3 and EmbeddingGemma; other models use the mean of those targets. Every key is described in [docs/configuration.md](docs/configuration.md). No API key is needed for Ollama; other providers read their credentials through UnifiedAiClient.
+By default embeddings **spare the GPU**, so a chat model already loaded in VRAM (the one calling Skim, say) is not evicted: an embedding model that is already loaded is used where it is, and one that is not loads on the CPU while another model holds GPU memory, normally otherwise. Set `"spare_gpu": false` to let Ollama decide. Model prefixes (EmbeddingGemma's task prompts, for instance) are applied automatically for known models, and so are the calibrated coverage targets behind the length presets of bge-m3 and EmbeddingGemma; other models use the mean of those targets. Every key is described in [docs/configuration.md](docs/configuration.md). No API key is needed for Ollama; other providers read their credentials through UnifiedAiClient.
 
 ## Usage
 
@@ -104,7 +104,7 @@ Register the server in the MCP client configuration:
 - `skim_expand_groups(result_id, group_ids, render, path)` returns the hidden text of the given markers, or the whole text with them expanded.
 - `skim_analyze_text(...)` returns per-unit scores and, with a budget, the hypothetical selection.
 
-Clients choose the query, the length (or a token ceiling) and the block policies; model, device, implementation and the other selection settings stay in the server's settings. The server caches analyses, so calling again with other parameters costs no new embeddings.
+Clients choose the query, the length (or a token ceiling) and the block policies; model, GPU sparing, implementation and the other selection settings stay in the server's settings. The server caches analyses, so calling again with other parameters costs no new embeddings.
 
 ### Library
 
@@ -142,7 +142,7 @@ To try many parameter sets on one document, embed it once with `prepare_analysis
 skim gui report.md
 ```
 
-The sidebar holds the document (path or file picker, list splitting, embedding model from those the provider offers, CPU or GPU device, "Analyse" button), the query, the length (a preset, whose meaning for the analysed model, or the chosen one before any analysis, is shown below it, or a custom budget), more parameters (lexical weight, block policies) and "Save settings", which writes everything but the query to the settings file in use. The main area shows the report, the document, the selected units and "Save output", which downloads the condensed text as shown, with numbered markers or plain `[...]`. The heatmap colours each unit by coverage, adherence, combined score or residual (optionally weighted by topic weight); the condensed view replaces cut groups with markers that expand on click. Click two units to see their similarity; click a cut unit to see which kept unit covers it. Only "Analyse" computes embeddings: every other control reruns the selection instantly. Results stay in the session; the GUI never saves them next to the document. A provider failure (Ollama not running, an unknown model) is shown in an error box. The "?" icon of each control explains what it does to the selection.
+The sidebar holds the document (path or file picker, list splitting, embedding model from those the provider offers, GPU sparing, "Analyse" button), the query, the length (a preset, whose meaning for the analysed model, or the chosen one before any analysis, is shown below it, or a custom budget), more parameters (lexical weight, block policies) and "Save settings", which writes everything but the query to the settings file in use. The main area shows the report, the document, the selected units and "Save output", which downloads the condensed text as shown, with numbered markers or plain `[...]`. The heatmap colours each unit by coverage, adherence, combined score or residual (optionally weighted by topic weight); the condensed view replaces cut groups with markers that expand on click. Click two units to see their similarity; click a cut unit to see which kept unit covers it. Only "Analyse" computes embeddings: every other control reruns the selection instantly. Results stay in the session; the GUI never saves them next to the document. A provider failure (Ollama not running, an unknown model) is shown in an error box. The "?" icon of each control explains what it does to the selection.
 
 ### Windows Context Menu Integration
 

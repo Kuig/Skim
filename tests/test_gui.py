@@ -393,11 +393,12 @@ class AppTest(unittest.TestCase):
         self.assertFalse(at.exception)
         self.assertEqual([u.kind for u in at.session_state["analysis"].document.units], ["list_item", "list_item"])
 
-    def test_device_and_save_settings(self) -> None:
+    def test_spare_gpu_and_save_settings(self) -> None:
         at = self._app()
-        self.assertEqual(at.segmented_control(key="device").value, "cpu")
-        at.segmented_control(key="device").set_value("gpu").run()
-        self.assertIn("on gpu", " ".join(c.value for c in at.sidebar.caption))
+        self.assertTrue(at.checkbox(key="spare_gpu").value)
+        self.assertIn("Sparing the GPU", " ".join(c.value for c in at.sidebar.caption))
+        at.checkbox(key="spare_gpu").uncheck().run()
+        self.assertIn("GPU as the server decides", " ".join(c.value for c in at.sidebar.caption))
         at.segmented_control(key="length").set_value("custom").run()
         at.segmented_control(key="budget_mode").set_value("ratio").run()
         at.slider(key="budget_ratio").set_value(0.4).run()
@@ -410,14 +411,14 @@ class AppTest(unittest.TestCase):
         text = self.config.read_text(encoding="utf-8")
         saved = json.loads(text)
         self.assertEqual(saved["implementation"], "python")
-        self.assertEqual(saved["embedding"]["device"], "gpu")
+        self.assertIs(saved["embedding"]["spare_gpu"], False)
         self.assertFalse(saved["segmentation"]["split_list_items"])
         self.assertEqual(saved["selection"]["lexical_weight"], 0.8)
         self.assertEqual(saved["selection"]["budget"], {"length": None, "ratio": 0.4, "max_tokens": None,
                                                          "min_coverage": None})
         self.assertNotIn("never saved", text)
         at = self._app()
-        self.assertEqual(at.segmented_control(key="device").value, "gpu")
+        self.assertFalse(at.checkbox(key="spare_gpu").value)
         self.assertEqual(at.segmented_control(key="length").value, "custom")
         self.assertEqual(at.segmented_control(key="budget_mode").value, "ratio")
         at.segmented_control(key="length").set_value("long").run()

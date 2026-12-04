@@ -175,7 +175,7 @@ class CliTest(InterfaceTestCase):
         code, _out, err = self.cli("condense", str(self.doc), "--config", str(self.config), "--policy", "code")
         self.assertEqual(code, 2)  # a usage error, reported by argparse
         self.assertIn("KEY=VALUE", err)
-        code, _out, err = self.cli("condense", str(self.doc), "--config", str(self.config), "--set", "embedding.device=tpu")
+        code, _out, err = self.cli("condense", str(self.doc), "--config", str(self.config), "--set", "embedding.spare_gpu=maybe")
         self.assertEqual(code, 1)
         self.assertIn("ConfigurationError", err)
         for budget in (["--ratio", "0.5", "--max-tokens", "9"], ["--length", "short", "--min-coverage", "0.8"]):
@@ -195,13 +195,16 @@ class CliTest(InterfaceTestCase):
 
     def test_settings_shortcuts(self) -> None:
         args = build_parser().parse_args([
-            "condense", "x", "--config", str(self.config), "--model", "embeddinggemma", "--device", "gpu",
+            "condense", "x", "--config", str(self.config), "--model", "embeddinggemma", "--no-spare-gpu",
             "--implementation", "python", "--set", "segmentation.max_section_tokens=99", "--set", "new.key=1",
         ])
         with mock.patch("skim.serialization.log_warning"):
             settings = load_settings(args)
         self.assertEqual(settings.embedding.model, "embeddinggemma")
-        self.assertEqual(settings.embedding.device, "gpu")
+        self.assertIs(settings.embedding.spare_gpu, False)
+        args = build_parser().parse_args(["condense", "x", "--config", str(self.config), "--spare-gpu",
+                                          "--set", "embedding.spare_gpu=false"])
+        self.assertIs(load_settings(args).embedding.spare_gpu, True)  # the shortcut wins over --set
         self.assertEqual(settings.segmentation.max_section_tokens, 99)
 
     def test_mcp_subcommand(self) -> None:

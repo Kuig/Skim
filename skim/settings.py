@@ -26,7 +26,6 @@ from skim.serialization import known_fields
 
 __all__ = [
     "CONFIG_FILENAME",
-    "DEVICES",
     "IMPLEMENTATIONS",
     "OVERSIZE_POLICIES",
     "QUERY_LENGTH_RATIOS",
@@ -43,7 +42,6 @@ __all__ = [
 ]
 
 CONFIG_FILENAME = "config.json"
-DEVICES: tuple[str, ...] = ("cpu", "gpu")
 IMPLEMENTATIONS: tuple[str, ...] = ("auto", "python", "numpy")
 OVERSIZE_POLICIES: tuple[str, ...] = ("split", "error")
 
@@ -147,9 +145,10 @@ class EmbeddingSettings:
         model: Embedding model name.
         url: Provider endpoint; ``None`` keeps the client's own setting.
         timeout: Seconds per request; ``None`` keeps the client's own setting.
-        device: ``"cpu"`` loads the model on CPU only (Ollama ``num_gpu: 0``)
-            so that a chat model already in VRAM is not evicted; ``"gpu"``
-            leaves placement to the server.
+        spare_gpu: Leave the GPU to the models already on it (Ollama only):
+            a model already loaded is used where it is, as it is; one that is
+            not loads on the CPU while another model holds GPU memory, and
+            normally otherwise. ``False`` leaves placement to the server.
         keep_alive: How long the server keeps the embedding model loaded.
         num_thread: CPU threads for the model; ``None`` lets the server decide.
         batch_size: Units per embedding request.
@@ -172,7 +171,7 @@ class EmbeddingSettings:
     model: str = "bge-m3"
     url: str | None = None
     timeout: int | None = None
-    device: str = "cpu"
+    spare_gpu: bool = True
     keep_alive: str | int = "1m"
     num_thread: int | None = None
     batch_size: int = 32
@@ -463,7 +462,8 @@ class SkimSettings:
             ConfigurationError: A value is out of range or unknown.
         """
         emb = self.embedding
-        _check_choice("embedding.device", emb.device, DEVICES)
+        if not isinstance(emb.spare_gpu, bool):
+            raise ConfigurationError(f"embedding.spare_gpu must be true or false, got {emb.spare_gpu!r}.")
         _check_choice("embedding.oversize_policy", emb.oversize_policy, OVERSIZE_POLICIES)
         _check_choice("implementation", self.implementation, IMPLEMENTATIONS)
         if not emb.provider or not emb.model:

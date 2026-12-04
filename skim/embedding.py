@@ -5,12 +5,17 @@ per batch, and ``get_embedding()`` for the query). The texts sent carry the
 model's document or query prefix, written here because the client adds none.
 
 For Ollama every request carries ``truncate: False``, the configured
-``keep_alive``, the model context as ``context_size`` (sent as ``num_ctx``)
+``keep_alive`` and the model context as ``context_size`` (sent as ``num_ctx``)
 and as ``num_batch`` (Ollama embeds each input in one batch, so an input
-longer than ``num_batch`` is refused whatever ``num_ctx`` says) and, on the
-``cpu`` device, ``num_gpu: 0``. These travel with each call and are
-never registered provider-wide, so a chat model used by the same process keeps
-its own options. Other providers receive no model options.
+longer than ``num_batch`` is refused whatever ``num_ctx`` says). These travel
+with each call and are never registered provider-wide, so a chat model used by
+the same process keeps its own options. With ``spare_gpu`` each call also asks
+the client to leave the GPU to the models already on it: an instance this
+process loaded is reused with the options above; one another process loaded
+is used as it is (its own context and batch size win, and a smaller one only
+means more inputs are split); and a model that is not loaded goes to the CPU
+while another model holds GPU memory. Other providers receive neither model options nor
+``spare_gpu``.
 
 Over-long inputs are never truncated silently. Units whose estimated size
 exceeds ``isolate_ratio`` of the context are sent alone. When a batch fails
@@ -71,11 +76,13 @@ _MIN_CHUNK_CHARS = 16
 class EmbeddingClient(Protocol):
     """The calls Skim needs from a provider; implemented over UnifiedAiClient."""
 
-    def embed_batch(self, texts: list[str], extra_options: dict[str, Any]) -> list[list[float]]:
+    def embed_batch(
+        self, texts: list[str], extra_options: dict[str, Any], *, spare_gpu: bool = False,
+    ) -> list[list[float]]:
         """Embed several texts in one request, returning vectors in order."""
         ...
 
-    def embed_one(self, text: str, extra_options: dict[str, Any]) -> list[float]:
+    def embed_one(self, text: str, extra_options: dict[str, Any], *, spare_gpu: bool = False) -> list[float]:
         """Embed one text."""
         ...
 
@@ -100,17 +107,21 @@ class UacEmbeddingClient:
         self.provider = provider
         self.model = model
 
-    def embed_batch(self, texts: list[str], extra_options: dict[str, Any]) -> list[list[float]]:
+    def embed_batch(
+        self, texts: list[str], extra_options: dict[str, Any], *, spare_gpu: bool = False,
+    ) -> list[list[float]]:
         """Embed ``texts`` with one ``get_embeddings()`` call."""
         from unified_ai_client import get_embeddings
 
-        return get_embeddings(self.provider, self.model, texts, extra_options=extra_options or None)
+        return get_embeddings(self.provider, self.model, texts, extra_options=extra_options or None,
+                              spare_gpu=spare_gpu)
 
-    def embed_one(self, text: str, extra_options: dict[str, Any]) -> list[float]:
+    def embed_one(self, text: str, extra_options: dict[str, Any], *, spare_gpu: bool = False) -> list[float]:
         """Embed ``text`` with ``get_embedding()``."""
         from unified_ai_client import get_embedding
 
-        return get_embedding(self.provider, self.model, text, extra_options=extra_options or None)
+        return get_embedding(self.provider, self.model, text, extra_options=extra_options or None,
+                             spare_gpu=spare_gpu)
 
     def context_length(self) -> tuple[int | None, str]:
         """Look the model up with ``list_models()`` (see :func:`listed_name`)."""
@@ -146,9 +157,9 @@ def apply_to_client(settings: EmbeddingSettings) -> None:
 
     Only ``url`` and ``timeout`` are registered, and only when set: they are
     provider-wide, and leaving them unset keeps whatever the host process
-    registered. Model options (device, ``keep_alive``, ``num_ctx``) are never
-    registered, because the client would also apply them to chat models; they
-    travel with each embedding request instead. Registration happens at most
+    registered. Model options (``keep_alive``, ``num_ctx``, ``spare_gpu``) are
+    never registered, because the client would also apply them to chat models;
+    they travel with each embedding request instead. Registration happens at most
     once per distinct value.
 
     Args:
@@ -218,9 +229,9 @@ class Embedder:
         return self._profile_note
 
     @property
-    def device(self) -> str:
-        """Device in force: the configured one for Ollama, ``"n/a"`` otherwise."""
-        return self.settings.device if self.settings.provider == "ollama" else "n/a"
+    def spare_gpu(self) -> bool:
+        """Whether requests ask to spare the GPU: the setting for Ollama, never for other providers."""
+        return self.settings.provider == "ollama" and self.settings.spare_gpu
 
     def request_options(self) -> dict[str, Any]:
         """Return the ``extra_options`` sent with every embedding request.
@@ -237,8 +248,6 @@ class Embedder:
             "context_size": self.profile.context_tokens,
             "num_batch": self.profile.context_tokens,
         }
-        if self.settings.device == "cpu":
-            options["num_gpu"] = 0
         if self.settings.num_thread is not None:
             options["num_thread"] = self.settings.num_thread
         return options
@@ -381,11 +390,11 @@ class Embedder:
 
     def _one(self, text: str) -> list[float]:
         options = self.request_options()
-        return _checked(self._request(lambda: self.client.embed_one(text, options)))
+        return _checked(self._request(lambda: self.client.embed_one(text, options, spare_gpu=self.spare_gpu)))
 
     def _single(self, text: str) -> list[float]:
         options = self.request_options()
-        result = self._request(lambda: self.client.embed_batch([text], options))
+        result = self._request(lambda: self.client.embed_batch([text], options, spare_gpu=self.spare_gpu))
         if len(result) != 1:
             raise SkimError(f"The embedding client returned {len(result)} vectors for 1 text.")
         return _checked(result[0])
@@ -399,7 +408,7 @@ class Embedder:
     ) -> list[int]:
         texts = [prefixed[i] for i in batch]
         try:
-            result = self._request(lambda: self.client.embed_batch(texts, options))
+            result = self._request(lambda: self.client.embed_batch(texts, options, spare_gpu=self.spare_gpu))
         except ContextLengthError as exc:
             suspects = [batch[k] for k in exc.indices if 0 <= k < len(batch)] or list(batch)
             culprits: list[int] = []

@@ -1,6 +1,6 @@
 # Configuration reference
 
-Settings are read from `config.json`: the path given with `--config`, else `config.json` in the current directory, else at the project root. Every key is optional. Unknown keys are ignored with a warning; invalid values stop the program with a message. Dictionaries of named entries (`embedding.models`, `languages`, `selection.atomic_policies`) are merged over the built-in entries; `selection.budget` replaces the default as a whole. The CLI overrides any key with `--set dotted.key=value` (JSON values). MCP clients choose, per call, the query, the length or a token ceiling, and the block policies. The GUI's "Save settings" rewrites the file in use (or creates `config.json` in the current directory) with its selection parameters, embedding model, device and list splitting, keeping every other value; the query itself is never saved, and keys Skim does not know are dropped.
+Settings are read from `config.json`: the path given with `--config`, else `config.json` in the current directory, else at the project root. Every key is optional. Unknown keys are ignored with a warning; invalid values stop the program with a message. Dictionaries of named entries (`embedding.models`, `languages`, `selection.atomic_policies`) are merged over the built-in entries; `selection.budget` replaces the default as a whole. The CLI overrides any key with `--set dotted.key=value` (JSON values). MCP clients choose, per call, the query, the length or a token ceiling, and the block policies. The GUI's "Save settings" rewrites the file in use (or creates `config.json` in the current directory) with its selection parameters, embedding model, GPU sparing and list splitting, keeping every other value; the query itself is never saved, and keys Skim does not know are dropped.
 
 ## `embedding`
 
@@ -10,7 +10,7 @@ Settings are read from `config.json`: the path given with `--config`, else `conf
 | `model` | `"bge-m3"` | Embedding model. |
 | `url` | `null` | Provider endpoint; `null` keeps the client's own setting. Registered once with the client. |
 | `timeout` | `null` | Seconds per request; `null` keeps the client's own setting. |
-| `device` | `"cpu"` | `cpu` sends `num_gpu: 0` so the model stays off the GPU; `gpu` lets Ollama decide. Ollama only. |
+| `spare_gpu` | `true` | Leave the GPU to the models already on it, such as the chat model calling Skim. An embedding model already loaded is used where it is, as it is; one that is not loads on the CPU while another model holds GPU memory, and normally when none does. `false` lets Ollama decide, which may evict another model. Ollama only. |
 | `keep_alive` | `"1m"` | How long Ollama keeps the embedding model loaded after a request. |
 | `num_thread` | `null` | CPU threads for the model; `null` lets Ollama decide. |
 | `batch_size` | `32` | Units per embedding request. |
@@ -20,7 +20,12 @@ Settings are read from `config.json`: the path given with `--config`, else `conf
 | `max_reported_context` | `8192` | Largest context taken from the provider for a model without a profile. Providers often report the whole window of the architecture (`embeddinggemma-2:270m` reports 262144), and Ollama reserves memory for all of `num_ctx`, so a larger value is capped. |
 | `models` | see below | Per-model profiles. |
 
-For Ollama every request carries `truncate: false`, `keep_alive`, the model context as `num_ctx` and as `num_batch`, and `num_gpu: 0` on the `cpu` device. Ollama embeds each input in one batch, so with its default `num_batch` of 2048 a longer input would be refused whatever `num_ctx` says. Other providers receive none of these options.
+For Ollama every request carries `truncate: false`, `keep_alive`, and the model context as `num_ctx` and as `num_batch`. Ollama embeds each input in one batch, so with its default `num_batch` of 2048 a longer input would be refused whatever `num_ctx` says. Other providers receive none of these options, and `spare_gpu` is never sent to them.
+
+With `spare_gpu`, UnifiedAiClient reads Ollama's loaded models before every request. An instance the same Skim process loaded is reused with the options it was loaded with, so it stays where it was put for the whole analysis. An instance loaded by another program (another Skim process included) is reused without load options or `keep_alive`, keeping its own context and residency:
+
+- a context smaller than the profile's only means that more units overflow and are embedded in pieces (`oversize_policy` applies);
+- Ollama does not report the `num_batch` an instance was loaded with, and resolves a missing one to its default of 2048. An instance loaded with another value (by a second Skim process, say) is therefore reloaded with Ollama's defaults, on the GPU if there is room, and inputs over 2048 tokens are embedded in pieces, with the over-long unit warning. Set `spare_gpu` to `false` if this matters.
 
 ### `embedding.models.<name>`
 

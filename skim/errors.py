@@ -23,7 +23,7 @@ class SkimError(Exception):
 
 
 class ConfigurationError(SkimError, ValueError):
-    """A settings value is invalid (unknown device, negative batch size, ...)."""
+    """A settings value is invalid (unknown policy, negative batch size, ...)."""
 
 
 class BackendUnavailableError(ConfigurationError):

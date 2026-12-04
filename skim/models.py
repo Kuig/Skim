@@ -476,7 +476,8 @@ class Report:
             budget resolved (empty for an analysis without a budget).
         provider: Embedding provider.
         model: Embedding model.
-        device: ``"cpu"`` or ``"gpu"``.
+        spare_gpu: Whether the embedding requests asked to spare the GPU
+            (Ollama); ``None`` for other providers.
         implementation: ``"python"`` or ``"numpy"``.
         language: Language used for segmentation.
         input_format: ``"markdown"`` or ``"text"``.
@@ -499,7 +500,7 @@ class Report:
     params: SelectionParams
     provider: str
     model: str
-    device: str
+    spare_gpu: bool | None
     implementation: str
     language: str
     input_format: str

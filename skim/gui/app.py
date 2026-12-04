@@ -34,7 +34,7 @@ from skim.gui.view_model import (
     unit_details,
 )
 from skim.models import ATOMIC_POLICIES, LENGTHS, POLICY_KEYS, BudgetSpec, SelectionParams, SkimResult
-from skim.settings import CONFIG_FILENAME, DEVICES, SkimSettings, resolve_config_path
+from skim.settings import CONFIG_FILENAME, SkimSettings, resolve_config_path
 from skim.store import ResultStore
 
 logger.set_backend("streamlit")
@@ -193,22 +193,23 @@ def _current_model(settings: SkimSettings) -> str:
     return (st.session_state.get("embedding_model") or "").strip() or settings.embedding.model
 
 
-def _profile_caption(settings: SkimSettings, model: str, device: str, reported: int | None) -> str:
+def _profile_caption(settings: SkimSettings, model: str, spare_gpu: bool, reported: int | None) -> str:
     profile, note = settings.embedding.effective_profile(model, reported)
+    placement = "Sparing the GPU" if spare_gpu else "GPU as the server decides"
     if note is not None:
-        return f"Embedding on {device}. {note} See embedding.models in the settings."
+        return f"{placement}. {note} See embedding.models in the settings."
     prefixes = "model prefixes" if profile.document_prefix or profile.query_prefix else "no prefixes"
-    return f"Embedding on {device} · context {profile.context_tokens} tok · {prefixes}"
+    return f"{placement} · context {profile.context_tokens} tok · {prefixes}"
 
 
 def _analysis_settings(settings: SkimSettings) -> SkimSettings:
     """The settings with the analysis options chosen in the sidebar."""
     model = _current_model(settings)
-    device = st.session_state.get("device") or settings.embedding.device
+    spare_gpu = bool(st.session_state.get("spare_gpu", settings.embedding.spare_gpu))
     split = bool(st.session_state.get("split_list_items", settings.segmentation.split_list_items))
     return dataclasses.replace(
         settings,
-        embedding=dataclasses.replace(settings.embedding, model=model, device=device),
+        embedding=dataclasses.replace(settings.embedding, model=model, spare_gpu=spare_gpu),
         segmentation=dataclasses.replace(settings.segmentation, split_list_items=split),
     )
 
@@ -287,9 +288,9 @@ def _sidebar(settings: SkimSettings, config_target: Path) -> SelectionParams:
         st.checkbox("Split list items", value=settings.segmentation.split_list_items, key="split_list_items",
                     help=HELP["split_list_items"])
         model, reported = _model_picker(settings)
-        device = st.segmented_control("Device", DEVICES, default=settings.embedding.device, key="device",
-                                      help=HELP["device"]) or settings.embedding.device
-        st.caption(_profile_caption(settings, model, device, reported))
+        spare_gpu = st.checkbox("Spare GPU", value=settings.embedding.spare_gpu, key="spare_gpu",
+                                help=HELP["spare_gpu"])
+        st.caption(_profile_caption(settings, model, spare_gpu, reported))
         st.button("Analyse", type="primary", key="analyse", on_click=_request_analysis, width="stretch",
                   help=HELP["analyse"])
 

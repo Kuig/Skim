@@ -182,7 +182,7 @@ class AnalysisTest(unittest.TestCase):
 
     def test_properties_and_unknown_model_warning(self) -> None:
         analysis = analyze_text(self.TEXT, settings=make_settings(embedding={"model": "mystery"}))
-        self.assertEqual((analysis.provider, analysis.model, analysis.device), ("ollama", "mystery", "cpu"))
+        self.assertEqual((analysis.provider, analysis.model, analysis.spare_gpu), ("ollama", "mystery", True))
         self.assertTrue(any("No profile" in w for w in analysis.warnings))
 
     def test_language_handling(self) -> None:
@@ -212,7 +212,7 @@ class AnalysisTest(unittest.TestCase):
         settings = make_settings(embedding={"url": "http://h:1"})
         with mock.patch("unified_ai_client.configure_provider") as configure, \
                 mock.patch("skim.embedding.UacEmbeddingClient.embed_batch",
-                           side_effect=lambda texts, opts: [[1.0, 0.0]] * len(texts)):
+                           side_effect=lambda texts, opts, spare_gpu: [[1.0, 0.0]] * len(texts)):
             prepare_analysis("One. Two.", settings)
         configure.assert_called_once_with("ollama", url="http://h:1")
 

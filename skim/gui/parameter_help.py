@@ -32,10 +32,11 @@ HELP: dict[str, str] = {
         "the prefixes and context size; the line below says which profile is used."
     ),
     "refresh_models": "Asks the provider again for its models, for example after `ollama pull`.",
-    "device": (
-        "Where Ollama runs the embedding model. **cpu** keeps it off the GPU, leaving the GPU to other "
-        "models; **gpu** lets Ollama decide, usually faster. Applies at the next **Analyse**; other "
-        "providers ignore it."
+    "spare_gpu": (
+        "Leaves the GPU to the models already on it, such as the chat model calling Skim. If the "
+        "embedding model is already loaded it is used where it is; otherwise it loads on the CPU while "
+        "another model holds GPU memory, and normally when none does. Unticked, Ollama decides, which "
+        "may evict another model. Applies at the next **Analyse**; other providers ignore it."
     ),
     "analyse": (
         "Parses the document and computes the embeddings of every unit. This is the only slow step: "
@@ -95,7 +96,7 @@ HELP: dict[str, str] = {
         "The bonus is scaled by the topic weight, so off-topic figures gain little."
     ),
     "save_settings": (
-        "Writes the selection parameters, the embedding model, the device and list splitting to "
+        "Writes the selection parameters, the embedding model, GPU sparing and list splitting to "
         "`{path}`, so the GUI, the CLI and the MCP server start with them. The query itself is not "
         "saved. Every other setting in the file is kept, but the whole file is rewritten in the layout "
         "of `config.json.example`."
